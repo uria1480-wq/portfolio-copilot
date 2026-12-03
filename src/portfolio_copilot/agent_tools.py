@@ -3,12 +3,14 @@
 import re
 from datetime import date
 
+from portfolio_copilot.adjustments import apply_adjustments, approved_adjustments, describe, effective_adjustments
 from portfolio_copilot.db import ALL_HISTORY
 from portfolio_copilot.monthly import allocate_monthly, amount_from_percent_of_net, emergency_deposited
 from portfolio_copilot.proposal import build_proposal
 from portfolio_copilot.restrictions import ASSET_CLASSES, ASSET_GROUPS, classes_blocked_by, restriction_target
-from portfolio_copilot.schemas import (EMPLOYMENT_OPTIONS, LIFE_STAGES, MARITAL_OPTIONS, NONE_ALLOWED, RISK_LEVELS,
-                                       UNKNOWN_ALLOWED, InvestorProfile, apply_profile_update)
+from portfolio_copilot.schemas import (EMPLOYMENT_OPTIONS, LIFE_STAGES, MARITAL_OPTIONS, MAX_LIFE_NOTE_LENGTH,
+                                       MAX_LIFE_NOTES, NONE_ALLOWED, RISK_LEVELS, UNKNOWN_ALLOWED, InvestorProfile,
+                                       apply_life_note, apply_profile_update)
 
 PROFILE_TOOL_SPECS = [
     {
@@ -107,6 +109,25 @@ PROFILE_TOOL_SPECS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "add_life_note",
+            "description": (
+                "שומר בפרופיל הערה קצרה על משהו קרוב בחיים שהמשתמש סיפר שמשפיע על הכסף (חתונה, דירה, מחלה, "
+                f"שינוי עבודה). עד {MAX_LIFE_NOTES} הערות, כל אחת עד {MAX_LIFE_NOTE_LENGTH} תווים. "
+                "קרא לו רק אם המשתמש סיפר על משהו כזה. אם ענה \"לא\", \"אין\" או \"לא יודע\", אל תקרא לו."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string",
+                             "description": f"ההערה במילים של המשתמש, בקצרה (עד {MAX_LIFE_NOTE_LENGTH} תווים)"},
+                },
+                "required": ["text"],
+            },
+        },
+    },
 ]
 PROFILE_TOOLS = {spec["function"]["name"] for spec in PROFILE_TOOL_SPECS}
 
@@ -119,7 +140,9 @@ TOOL_SPECS = [*PROFILE_TOOL_SPECS,
                 "מחזיר את ההצעה שהקוד בונה מהפרופיל (כמו כפתור \"קבל הצעה\"): קרן חירום וחובות (safety), "
                 "תמהיל בסוגי נכסים להון הנזיל ולהפקדה החודשית (capital), מסלול לפנסיה ולהשתלמות (pension), "
                 "מה חסר בפרופיל (missing) והנימוקים (reasons). ההצעה בסוגי נכסים בלבד. "
-                "סך האחוזים לפי קבוצה (מניות, אג\"ח, כספית) נמצא ב-capital.totals: השתמש בו ואל תחבר אחוזים בעצמך."
+                "סך האחוזים לפי קבוצה (מניות, אג\"ח, כספית) נמצא ב-capital.totals: השתמש בו ואל תחבר אחוזים בעצמך. "
+                "אם יש adjustment, המשתמש אישר התאמה וזו ההצעה שבתוקף: factors ו-reasons הם מה שהשפיע, "
+                "ו-adjustment.base הם המספרים של ההצעה הבסיסית (לפני)."
             ),
             "parameters": {"type": "object", "properties": {}, "required": []},
         },
@@ -176,6 +199,9 @@ def _restriction_text(item: str) -> str:
     return f"לא לקנות: {item}"
 
 
+LIFE_NOTE_QUESTION = "יש משהו קרוב בחיים שמשפיע על הכסף? (חתונה, דירה, מחלה, שינוי עבודה)"
+
+
 def _profile_status(profile: InvestorProfile) -> dict:
     missing = profile.missing_fields()
     return {"missing": missing, "next_field": missing[0] if missing else None, "complete": not missing}
@@ -208,7 +234,18 @@ def run_profile_tool(name: str, args: dict, profile: InvestorProfile, today: dat
 
     if name == "update_profile":
         new_profile, accepted, rejected = apply_profile_update(profile, args, today, user_message)
-        return {"accepted": accepted, "rejected": rejected, **_profile_status(new_profile)}, new_profile
+        result = {"accepted": accepted, "rejected": rejected, **_profile_status(new_profile)}
+        if profile.missing_fields() and not new_profile.missing_fields():
+            # הראיון הושלם בקריאה הזו: פעם אחת בלבד, שאלה אופציונלית על החיים (תשובה נשמרת דרך add_life_note)
+            result["optional_question"] = LIFE_NOTE_QUESTION
+        return result, new_profile
+
+    if name == "add_life_note":
+        new_profile, accepted, rejected = apply_life_note(profile, args.get("text"), user_message)
+        result = {"saved": bool(accepted), "life_notes": new_profile.life_notes}
+        if rejected:
+            result["error"] = rejected["life_note"]
+        return result, new_profile
 
     if name == "add_restriction":
         kind = args.get("kind") or "no_buy"
@@ -252,7 +289,20 @@ def run_tool(name: str, args: dict, store, user_id: int, profile: InvestorProfil
     args = args if isinstance(args, dict) else {}
     try:
         if name == "get_proposal":
-            return build_proposal(profile, today).model_dump(mode="json")
+            base = build_proposal(profile, today)
+            approved = approved_adjustments(store, user_id)
+            if approved is None or effective_adjustments(base, profile, approved) is None:
+                return base.model_dump(mode="json")
+            # ההצעה שבתוקף היא המותאמת שהמשתמש אישר. ה"לפני" מגיע מהקוד, כדי שהסוכן לא יחשב הפרשים בעצמו
+            result = apply_adjustments(base, profile, approved).model_dump(mode="json")
+            result["adjustment"] = {
+                "approved": True, **describe(approved),
+                "base": {"equity_percent": base.capital.equity_percent if base.capital else None,
+                         "totals": base.capital.totals if base.capital else None,
+                         "emergency_target_months": base.safety.emergency_target_months if base.safety else None,
+                         "emergency_target_amount": base.safety.emergency_target_amount if base.safety else None},
+            }
+            return result
 
         if name == "get_monthly_allocation":
             amount, percent = args.get("amount"), args.get("percent_of_net")
@@ -266,7 +316,8 @@ def run_tool(name: str, args: dict, store, user_id: int, profile: InvestorProfil
             if amount is None:
                 return {"error": "לא צוין סכום, ובפרופיל אין הפקדה חודשית"}
             already = emergency_deposited(store.list_salary_events(user_id, limit=ALL_HISTORY))
-            result = allocate_monthly(profile, float(amount), today, already).model_dump(mode="json")
+            result = allocate_monthly(profile, float(amount), today, already,
+                                      approved_adjustments(store, user_id)).model_dump(mode="json")
             if percent_reason:
                 result["reasons"].insert(0, percent_reason)
                 result["amount_from_percent"] = {"percent_of_net": float(percent),

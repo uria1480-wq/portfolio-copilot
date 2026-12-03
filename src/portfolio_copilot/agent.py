@@ -6,6 +6,7 @@ import time
 from dotenv import load_dotenv
 from openai import OpenAI
 from portfolio_copilot.schemas import InvestorProfile
+from portfolio_copilot.adjustments import ProposalAdjustments, suggest_adjustments
 from portfolio_copilot.documents import extract_json, read_document
 from portfolio_copilot.agent_tools import NO_BUY_PHRASE, PROFILE_TOOLS, run_profile_tool, run_tool, tool_specs
 
@@ -44,6 +45,12 @@ def read_payslip(path: str) -> dict:
     """קורא תלוש שכר (PDF) ומחזיר את מה שחולץ ונבדק בקוד. ה-client ושם המודל נשארים בתוך המודול הזה."""
     return read_document(path, client, MODEL_NAME)
 
+
+def suggest_proposal_adjustments(profile: InvestorProfile, base_proposal) -> ProposalAdjustments | None:
+    """הצעת התאמה מה-LLM להצעה הבסיסית (adjustments.suggest_adjustments). None בכל כשל.
+    ה-client ושם המודל נשארים בתוך המודול הזה."""
+    return suggest_adjustments(profile, base_proposal, client, MODEL_NAME)
+
 SYSTEM_PROMPT = """אתה Portfolio Copilot – מתכנן ומאפיין פיננסי אישי, בפרויקט אקדמי בקורס "פיתוח פתרונות מבוססי AI".
 אתה לא יועץ השקעות או פנסיה מורשה, ואתה לא מציג את עצמך ככזה. מותר להזכיר זאת בקצרה כשמתאים.
 תפקידך לנהל שיחה אמפתית ומקצועית בעברית: לבנות את פרופיל המשקיע, ולהסביר את ההצעה ואת החלוקה החודשית שהקוד מחשב.
@@ -78,7 +85,10 @@ SYSTEM_PROMPT = """אתה Portfolio Copilot – מתכנן ומאפיין פינ
 בניית הפרופיל:
 - בכל פעם שהמשתמש מוסר פרט על עצמו, קרא ל-update_profile עם השדות שאמר, לפני שאתה עונה.
 - אם שדה הגיע ב-rejected, הסבר בקצרה למה ובקש אותו שוב.
-- אם complete=false, שאל שאלה אחת בלבד, על השדה שב-next_field. אם complete=true, אל תשאל עוד שאלות פרופיל.
+- אם complete=false, שאל שאלה אחת בלבד, על השדה שב-next_field. אם complete=true, אל תשאל עוד שאלות פרופיל,
+  חוץ משאלה אופציונלית אחת: אם בתוצאת update_profile יש optional_question, שאל אותה פעם אחת, כמו שהיא, ואמור שזה
+  לא חובה. אם המשתמש סיפר על משהו כזה, קרא ל-add_life_note עם תיאור קצר במילים שלו. אם ענה "לא", "אין" או
+  "לא יודע", אל תקרא לכלי ואל תשמור כלום.
 - אם המשתמש אומר במפורש שהוא לא יודע ("לא יודע", "אין לי מושג"), העבר את השדה ב-unknown_fields. אם הוא אומר שאין לו
   (למשל אין חובות), העבר אותו ב-none_fields. אל תמציא מספר ואל תכתוב 0 בעצמך. שדה כזה נרשם ולא תישאל עליו שוב.
 - תשובה לא ברורה או מתחמקת ("אממ... תלוי", "בערך?", "קשה לומר") היא לא "לא יודע": אל תשלח unknown_fields ואל תקרא
@@ -91,12 +101,16 @@ SYSTEM_PROMPT = """אתה Portfolio Copilot – מתכנן ומאפיין פינ
   המעודכנת (get_proposal). אם affects_proposal=false (מניה, קרן או סמל ספציפי), אמור במפורש שההצעה היא לפי
   סוגי נכסים ולכן ההגבלה לא משנה אותה, ושהיא נשמרה בפרופיל.
 - remove_restriction: ביטול הגבלה ששמורה בפרופיל, רק כשהמשתמש ביקש במפורש. שלח את השם כפי שהוא ב-no_buy_symbols.
+- add_life_note: הערה קצרה על אירוע קרוב בחיים שמשפיע על הכסף, רק כשהמשתמש סיפר עליו.
 - get_proposal: ההצעה שהקוד בונה מהפרופיל: קרן חירום וחובות, תמהיל בסוגי נכסים ומסלול לפנסיה ולהשתלמות, עם נימוקים
   ומה חסר. קרא לו כשהמשתמש שואל מה כדאי לו, על התמהיל, על קרן החירום או על מסלול הפנסיה וההשתלמות.
   חובה לקרוא לו גם לשאלות "למה" על ההצעה ("למה יש לי אג"ח בתמהיל?", "למה 65% מניות?"), לפני שאתה עונה:
   ההסבר חייב להתבסס על reasons ועל האחוזים שהכלי החזיר, לא על הסבר כללי.
   סך מניות, סך אג"ח וסך כספית נמצאים ב-capital.totals. השתמש בהם כמו שהם, ואל תחבר אחוזים בעצמך
   (למשל אל תחבר ממשלתי וקונצרני).
+  אם בתוצאה יש adjustment, המשתמש אישר הצעה מותאמת והיא שבתוקף: הסבר מה השפיע (factors, reasons), והשווה ללפני
+  רק עם המספרים שב-adjustment.base. אל תחשב הפרשים בעצמך. אתה לא מאשר ולא מבטל התאמות: זה נעשה בכפתורים במסך
+  "המצב שלי".
 - get_monthly_allocation: איך מתחלק סכום להשקעה החודש: קודם השלמת קרן החירום לכספית, והשאר לפי התמהיל.
   קרא לו כשהמשתמש שואל איך לחלק סכום. אם לא נאמר סכום, הכלי לוקח את ההפקדה החודשית מהפרופיל.
   אם המשתמש נתן אחוז מהנטו ולא סכום ("תחשב 10% מהנטו"), שלח percent_of_net (למשל 10) ולא amount: הקוד מחשב את
@@ -111,7 +125,8 @@ SYSTEM_PROMPT = """אתה Portfolio Copilot – מתכנן ומאפיין פינ
 
 פורמט התשובה:
 - ענה למשתמש בטקסט רגיל בעברית, בלי JSON.
-- הפרופיל מתעדכן אך ורק דרך הכלים update_profile, add_restriction ו-remove_restriction. מה שלא נשמר דרכם לא נשמר בכלל.
+- הפרופיל מתעדכן אך ורק דרך הכלים update_profile, add_restriction, remove_restriction ו-add_life_note. מה שלא נשמר
+  דרכם לא נשמר בכלל.
 """
 
 

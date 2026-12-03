@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS profiles (
     updated_at  TEXT NOT NULL
 );
 
--- holdings, deposits, plans, state: טבלאות מגרסאות קודמות. לא בשימוש, ונשארות כדי לא לשנות מסד קיים
+-- holdings, deposits, plans: טבלאות מגרסאות קודמות. לא בשימוש, ונשארות כדי לא לשנות מסד קיים.
+-- state: ערכים לפי מפתח לכל משתמש (JSON). היום: ההתאמה המאושרת להצעה (adjustments.py)
 CREATE TABLE IF NOT EXISTS holdings (
     id          INTEGER PRIMARY KEY,
     user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -130,6 +131,26 @@ class Store:
                        data_json = excluded.data_json, uploaded_at = excluded.uploaded_at""",
                 (user_id, doc["doc_type"], doc.get("period"), json.dumps(doc, ensure_ascii=False), _now()),
             )
+
+    # --- ערכים לפי מפתח (טבלת state) ---
+    def set_state(self, user_id: int, key: str, data: dict) -> None:
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO state (user_id, key, data_json, updated_at) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(user_id, key) DO UPDATE SET
+                       data_json = excluded.data_json, updated_at = excluded.updated_at""",
+                (user_id, key, json.dumps(data, ensure_ascii=False), _now()),
+            )
+
+    def get_state(self, user_id: int, key: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT data_json FROM state WHERE user_id = ? AND key = ?", (user_id, key)
+        ).fetchone()
+        return json.loads(row["data_json"]) if row else None
+
+    def delete_state(self, user_id: int, key: str) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM state WHERE user_id = ? AND key = ?", (user_id, key))
 
     # --- דיווחים חודשיים ---
     def add_salary_event(self, user_id: int, result: dict) -> None:

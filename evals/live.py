@@ -115,3 +115,54 @@ def _run_turn_once(history, profile, today, salary_events) -> Turn:
 
 def model_name() -> str:
     return agent.MODEL_NAME
+
+
+# ---------- הצעת התאמה (adjustments.py): קריאה אחת ל-LLM, בלי chat_step ----------
+@dataclass
+class Suggestion:
+    adjustments: object | None      # ProposalAdjustments אחרי ולידציה, או None
+    raw: str | None = None          # מה שהמודל החזיר בפועל, לפני ולידציה וחיתוך
+    error: str | None = None        # שגיאת תקשורת (429, 5xx וכו'). None = הקריאה עברה
+    llm_calls: int = 0
+    seconds: float = 0.0
+
+
+def suggest_live(profile: InvestorProfile, base_proposal) -> Suggestion:
+    """הצעת התאמה מ-Gemini אמיתי, דרך agent.suggest_proposal_adjustments (אותו מסלול כמו האפליקציה).
+    אחרי 429 או 5xx מחכה ומנסה שוב, כמו run_turn."""
+    calls = 0
+    for wait in (*RATE_LIMIT_WAITS, None):
+        result = _suggest_once(profile, base_proposal)
+        calls += result.llm_calls
+        if not _retryable(result.error) or wait is None:
+            break
+        print(f"  [{result.error[:40]}: מחכה {wait} שניות ומנסה שוב]", flush=True)
+        time.sleep(wait)
+    result.llm_calls = calls
+    return result
+
+
+def _suggest_once(profile, base_proposal) -> Suggestion:
+    completions = agent.client.chat.completions
+    original = completions.create
+    seen = {"raw": None, "error": None, "calls": 0}
+
+    def create(**kwargs):
+        seen["calls"] += 1
+        try:
+            response = original(**kwargs)
+        except Exception as e:  # noqa: BLE001 - נרשם ונזרק שוב, suggest_adjustments מחזיר None
+            seen["error"] = f"{type(e).__name__}: {e}"
+            raise
+        seen["raw"] = response.choices[0].message.content
+        return response
+
+    started = time.perf_counter()
+    completions.create = create
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            adj = agent.suggest_proposal_adjustments(profile, base_proposal)
+    finally:
+        completions.create = original
+    return Suggestion(adjustments=adj, raw=seen["raw"], error=seen["error"], llm_calls=seen["calls"],
+                      seconds=time.perf_counter() - started)

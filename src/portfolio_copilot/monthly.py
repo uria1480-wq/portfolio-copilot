@@ -7,6 +7,7 @@ from datetime import date
 
 from pydantic import BaseModel, Field
 
+from portfolio_copilot.adjustments import ProposalAdjustments, plan_overrides
 from portfolio_copilot.proposal import _emergency, _emergency_reason, _mix, _needs, _required_ok, _split
 from portfolio_copilot.restrictions import ASSET_CLASSES, MONEY_MARKET, blocked_classes, emergency_asset_class
 from portfolio_copilot.schemas import InvestorProfile, format_money
@@ -54,10 +55,13 @@ def emergency_deposited(history: list[dict]) -> float:
 
 
 def allocate_monthly(profile: InvestorProfile, deposit: float, today: date | None = None,
-                     already_in_emergency: float = 0.0) -> MonthlyAllocation:
+                     already_in_emergency: float = 0.0,
+                     adjustments: ProposalAdjustments | None = None) -> MonthlyAllocation:
     """מחלק הפקדה חודשית: קודם משלימים חוסר בקרן החירום (לכספית, או לתחליף שלה אם היא אסורה),
     והשאר לפי התמהיל של build_proposal.
     החוסר = יעד פחות הנזיל בפרופיל פחות מה שכבר הופנה לקרן בדיווחים קודמים (already_in_emergency), ולא פחות מ-0.
+    adjustments: התאמה שהמשתמש אישר (adjustments.py). משנה את יעד קרן החירום ואת התמהיל לפי אותם כללים כמו
+    ההצעה המותאמת. None (ברירת מחדל): בדיוק כמו בלי שכבת ההתאמות.
     הסכומים מעוגלים כך שהסכום הכולל שווה בדיוק להפקדה. אין מכירות."""
     today = today or date.today()
     if deposit is None or deposit <= 0:
@@ -67,12 +71,18 @@ def allocate_monthly(profile: InvestorProfile, deposit: float, today: date | Non
     missing: list[str] = []
     reasons: list[str] = []
     need = _needs(profile, missing)
+    months_override, pct_override = plan_overrides(profile, adjustments)
 
     emergency = 0.0
     emergency_class = emergency_asset_class(blocked_classes(profile))
     if need("monthly_expenses", "liquid_savings"):
         months, target, profile_shortfall = _emergency(profile)
         reasons.append(_emergency_reason(profile, months, target))
+        if months_override is not None:
+            target = round(months_override * profile.monthly_expenses, 2)
+            profile_shortfall = round(max(0.0, target - profile.liquid_savings), 2)
+            reasons.append(f"לפי ההתאמה שאישרת: יעד קרן החירום {months_override} חודשים במקום {months}, "
+                           f"כלומר {format_money(target)}.")
         shortfall = round(max(0.0, profile_shortfall - already), 2)
         if already and profile_shortfall:
             reasons.append(f"בדיווחים קודמים כבר הופנו {format_money(already)} לקרן החירום, "
@@ -93,6 +103,10 @@ def allocate_monthly(profile: InvestorProfile, deposit: float, today: date | Non
             reasons.append(f"{format_money(rest)} לא חולקו: חסרים גיל, רמת סיכון מאושרת או אופק.")
     elif rest:
         _, _, pct = _mix(profile, reasons)
+        if pct_override is not None:
+            pct = pct_override
+            reasons.append("לפי ההתאמה שאישרת: התמהיל הוא " + ", ".join(
+                f"{k} {pct[k]:g}%" for k in ASSET_CLASSES if pct[k]) + ".")
         parts = _split(rest, pct)
         lines = [MonthlyLine(asset_class=k, amount=parts[k]) for k in ASSET_CLASSES]
         reasons.append(f"{format_money(rest)} מתחלקים לפי התמהיל.")
@@ -170,7 +184,8 @@ def _non_negative(*values):
 def monthly_report(profile: InvestorProfile, net: float, pension: float | None, study_fund: float | None,
                    amount_mode: str, amount_value: float, today: date | None = None,
                    partner_net: float | None = None, already_in_emergency: float = 0.0,
-                   partner_pension: float | None = None, partner_study_fund: float | None = None) -> MonthlyReport:
+                   partner_pension: float | None = None, partner_study_fund: float | None = None,
+                   adjustments: ProposalAdjustments | None = None) -> MonthlyReport:
     """הדיווח החודשי: כמה מושקע החודש (סכום קבוע או אחוז), ואיך הוא מתחלק (allocate_monthly).
     amount_mode הוא "fixed" (שקלים) או "percent" (25 = 25%). האחוז חל על הנטו שלך,
     ואם הוזן נטו בן/בת הזוג, על הנטו המשותף. פנסיה והשתלמות מסוכמות לשני בני הזוג. אין מכירות."""
@@ -196,7 +211,7 @@ def monthly_report(profile: InvestorProfile, net: float, pension: float | None, 
         raise ValueError(f"אופן חישוב לא מוכר: {amount_mode}")
     if deposit > household:
         raise ValueError(f"הסכום להשקעה ({format_money(deposit)}) גבוה מה{base_label} שנכנס החודש ({format_money(household)})")
-    allocation = allocate_monthly(profile, deposit, today, already_in_emergency)
+    allocation = allocate_monthly(profile, deposit, today, already_in_emergency, adjustments)
     if amount_mode == "percent":
         detail = (f"{format_money(net)} שלך + {format_money(partner_net)} של בן/בת הזוג = {format_money(household)}" if combined
                   else format_money(net))

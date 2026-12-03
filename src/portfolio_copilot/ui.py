@@ -2,6 +2,7 @@
 import html
 import inspect
 
+from portfolio_copilot.adjustments import FACTOR_LABELS, AdjustmentView
 from portfolio_copilot.monthly import MonthlyReport, history_row
 from portfolio_copilot.proposal import Proposal
 from portfolio_copilot.schemas import InvestorProfile, format_money
@@ -219,6 +220,7 @@ def profile_html(profile: InvestorProfile) -> str:
         + _field("אופי התיק", cash_html)
         + _field("מכשירים רלוונטיים", vehicles, full=True)
         + _field("מגבלות שלי", restrictions, full=True)
+        + (_field("מה קרוב בחיים", _chips(profile.life_notes), full=True) if profile.life_notes else "")
         + "</div>" + reasoning + "</div>"
     )
 
@@ -378,6 +380,59 @@ def proposal_html(p: Proposal) -> str:
             + '<div class="pc-empty">לפי המצב שהוזן בראיון</div>' + missing
             + _card("1. ביטחון: קרן חירום וחובות", safety) + _card("2. ההון הקיים", capital)
             + _card("3. פנסיה והשתלמות", pension) + notes + reasons)
+
+
+# --- התאמות מוצעות (adjustments.py) ---
+ADJUSTMENT_STATUS = {
+    "pending": ('<span class="pc-chip pc-chip-wait">ממתינה לאישור שלך</span>',
+                "ההתאמה לא בתוקף עד שתאשר אותה. בלי אישור, ההצעה הבסיסית והדוח החודשי לא משתנים."),
+    "approved": ('<span class="pc-chip pc-chip-ok">אישרת: בתוקף</span>',
+                 "הדוח החודשי והסוכן משתמשים בהצעה המותאמת. הפרופיל שלך לא השתנה."),
+}
+NO_ADJUSTMENT_TEXT = "לא נמצא בנתונים שלך גורם שמצדיק התאמה. ההצעה הבסיסית בתוקף."
+
+
+def _before_after_rows(base: Proposal, adjusted: Proposal) -> str:
+    rows = []
+
+    def row(label, before, after):
+        mark = ' style="font-weight:700"' if before != after else ""
+        rows.append(f"<tr><td>{esc(label)}</td><td>{esc(before)}</td><td{mark}>{esc(after)}</td></tr>")
+
+    if base.capital and adjusted.capital:
+        row("מניות בתמהיל", f"{base.capital.equity_percent:g}%", f"{adjusted.capital.equity_percent:g}%")
+        for b, a in zip(base.capital.allocation, adjusted.capital.allocation):
+            row(b.asset_class, f"{b.percent:g}%", f"{a.percent:g}%")
+        row("עודף נזיל להשקעה", _amount(base.capital.liquid_surplus), _amount(adjusted.capital.liquid_surplus))
+    if base.safety and adjusted.safety and base.safety.emergency_target_months is not None:
+        bs, ad = base.safety, adjusted.safety
+        row("יעד קרן חירום", f"{bs.emergency_target_months} חודשים · {_amount(bs.emergency_target_amount)}",
+            f"{ad.emergency_target_months} חודשים · {_amount(ad.emergency_target_amount)}")
+        row("חסר בקרן החירום", _amount(bs.shortfall), _amount(ad.shortfall))
+    if base.safety and adjusted.safety and base.safety.steps:
+        row("הצעד הראשון", base.safety.steps[0].split(":")[0], (adjusted.safety.steps or ["—"])[0].split(":")[0])
+    return "".join(rows)
+
+
+def adjustments_html(view: AdjustmentView, prefix: str = "") -> str:
+    """בלוק "מה השפיע עליך" ובלוק "הצעה מותאמת" (לפני/אחרי) לצד ההצעה הבסיסית. כל המספרים חושבו ב-adjustments.py.
+    הסיבות נכתבו על ידי המודל, ולכן הן עוברות escape ומוצגות כטקסט בלבד."""
+    head = banner_html(prefix) if prefix else ""
+    if view.status == "none" or view.adjustments is None or view.adjusted is None:
+        return head + _card("הצעה מותאמת", f'<div class="pc-empty">{esc(NO_ADJUSTMENT_TEXT)}</div>')
+    adj = view.adjustments
+    chip, explain = ADJUSTMENT_STATUS[view.status]
+    factors = _chips([FACTOR_LABELS[f] for f in adj.factors])
+    reasons = _bullets(adj.reasons) if adj.reasons else '<div class="pc-empty">המודל לא פירט סיבות.</div>'
+    influence = _card("מה השפיע עליך", f'<div style="margin-bottom:8px">{factors}</div>{reasons}'
+                      '<div class="pc-empty">הגורמים נבחרו מתוך רשימה סגורה, והקוד חתך את ההתאמה לגבולות קבועים.</div>')
+    replace = ('<div class="pc-empty">יש כבר התאמה מאושרת. אישור של זו יחליף אותה.</div>'
+               if view.replaces_approved else "")
+    table = ('<table class="pc-table"><tr><th></th><th>הצעה בסיסית</th><th>הצעה מותאמת</th></tr>'
+             + _before_after_rows(view.base, view.adjusted) + "</table>")
+    adjusted = (f'<div class="pc-card" style="margin-top:12px"><div class="pc-card-head"><h3>הצעה מותאמת</h3>{chip}</div>'
+                f'<div class="pc-empty">{esc(explain)}</div>{replace}{table}</div>')
+    return head + influence + adjusted
 
 
 # --- דיווח חודשי (proposal.monthly_report) ---

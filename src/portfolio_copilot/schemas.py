@@ -8,6 +8,15 @@ def format_money(x: float) -> str:
 
 
 LEGACY_NO_SELL_PREFIX = "לא למכור: "  # הגבלות מגרסה קודמת ("לא מוכר"), שכבר אין להן משמעות
+
+# מגבלות life_notes (המידע החופשי מהראיון)
+MAX_LIFE_NOTES = 5
+MAX_LIFE_NOTE_LENGTH = 140
+
+
+def normalize_note(text) -> str:
+    """הערה חופשית: רווח אחד בין מילים, בלי רווחים בקצוות."""
+    return " ".join(str(text).split())
  
  
 class InvestorProfile(BaseModel):
@@ -72,6 +81,23 @@ class InvestorProfile(BaseModel):
     unknown_fields: List[str] = Field(
         default_factory=list, description="שדות שהמשתמש אמר שהוא לא יודע. לא נשאלים שוב"
     )
+    # מידע חופשי מהראיון (שאלה אופציונלית בסוף): אירוע קרוב בחיים שמשפיע על הכסף. נשמר רק דרך add_life_note.
+    # נכנס להצעת ההתאמות (adjustments.py) כנתונים בלבד, לא כהוראות. פרופיל ישן בלי השדה נטען עם [].
+    life_notes: List[str] = Field(
+        default_factory=list,
+        description="הערות קצרות על אירועים קרובים בחיים שמשפיעים על הכסף (חתונה, דירה, מחלה, שינוי עבודה)",
+    )
+
+    @field_validator("life_notes")
+    @classmethod
+    def _clean_life_notes(cls, value: List[str]) -> List[str]:
+        """מנקה רווחים, מוחק ריקות וכפילויות, ובודק את המגבלות: עד MAX_LIFE_NOTES הערות, כל אחת עד MAX_LIFE_NOTE_LENGTH תווים."""
+        notes = list(dict.fromkeys(n for n in (normalize_note(v) for v in value) if n))
+        if len(notes) > MAX_LIFE_NOTES:
+            raise ValueError(f"לכל היותר {MAX_LIFE_NOTES} הערות")
+        if any(len(n) > MAX_LIFE_NOTE_LENGTH for n in notes):
+            raise ValueError(f"כל הערה עד {MAX_LIFE_NOTE_LENGTH} תווים")
+        return notes
 
     @field_validator("restrictions")
     @classmethod
@@ -285,6 +311,7 @@ def apply_profile_update(current: InvestorProfile, patch: dict, today: date | No
         validator = PROFILE_VALIDATORS.get(key)
         if validator is None:
             rejected[key] = ("מגבלות נשמרות דרך add_restriction" if key in ("restrictions", "no_buy_symbols")
+                             else "הערות על החיים נשמרות דרך add_life_note" if key in ("life_notes", "life_note")
                              else "שדה לא מוכר")
             continue
         clean, reason = validator(value)
@@ -333,3 +360,40 @@ def apply_profile_update(current: InvestorProfile, patch: dict, today: date | No
             accepted["risk_confirmed"] = clean
 
     return InvestorProfile(**data), accepted, rejected
+
+
+# "לא" על השאלה האופציונלית: לא שומרים כלום. נבדק גם על ההערה וגם על הודעת המשתמש עצמה
+NO_LIFE_NOTE_ANSWERS = ("לא", "אין", "כלום", "אין כלום", "שום דבר", "אין משהו", "לא באמת", "לא ממש", "לא, אין",
+                        "לא אין", "אין לי", "לא תודה", "לא, תודה", "no", "none", "nothing")
+
+
+def _is_no_answer(text: str | None) -> bool:
+    clean = normalize_note(text or "").strip(" .,!?;:-").lower()
+    return clean in NO_LIFE_NOTE_ANSWERS
+
+
+def apply_life_note(current: InvestorProfile, text, user_message: str | None = None
+                    ) -> tuple[InvestorProfile, dict, dict]:
+    """מוסיף הערה ל-life_notes, באותו דפוס כמו apply_profile_update: (פרופיל חדש, מה התקבל, מה נדחה וסיבה).
+    הפרופיל לא משתנה כשההערה נדחית. נדחית: טקסט ריק, ארוך מ-MAX_LIFE_NOTE_LENGTH, כפילות, כבר MAX_LIFE_NOTES הערות,
+    תשובת "לא"/"אין", או שהמשתמש אמר "לא יודע" (said_unknown על הודעת המשתמש. None: לא בודקים, כמו בבדיקות)."""
+    def reject(reason: str):
+        return current, {}, {"life_note": reason}
+
+    if not isinstance(text, str) or not normalize_note(text):
+        return reject("צריך להיות טקסט לא ריק")
+    note = normalize_note(text)
+    if user_message is not None and said_unknown(user_message):
+        return reject("המשתמש אמר שהוא לא יודע, ולכן לא נשמרה הערה")
+    if _is_no_answer(note) or (user_message is not None and _is_no_answer(user_message)):
+        return reject("המשתמש ענה שאין משהו כזה, ולכן לא נשמרה הערה")
+    if len(note) > MAX_LIFE_NOTE_LENGTH:
+        return reject(f"ההערה ארוכה מ-{MAX_LIFE_NOTE_LENGTH} תווים. קצר אותה")
+    if note in current.life_notes:
+        return reject("ההערה כבר שמורה")
+    if len(current.life_notes) >= MAX_LIFE_NOTES:
+        return reject(f"כבר שמורות {MAX_LIFE_NOTES} הערות, וזה המקסימום")
+    data = current.model_dump()
+    data["life_notes"] = [*data["life_notes"], note]
+    new_profile = InvestorProfile(**data)
+    return new_profile, {"life_note": note}, {}

@@ -5,13 +5,15 @@ import sys
 
 import gradio as gr
 
-from portfolio_copilot.agent import chat_step, read_payslip
+from portfolio_copilot.adjustments import (adjustment_view, adjustments_enabled, approve, approved_adjustments,
+                                           propose_adjustment, reject)
+from portfolio_copilot.agent import chat_step, read_payslip, suggest_proposal_adjustments
 from portfolio_copilot.db import ALL_HISTORY, Store
 from portfolio_copilot.monthly import default_savings_percent, emergency_deposited, monthly_report
 from portfolio_copilot.proposal import build_proposal
 from portfolio_copilot.schemas import InvestorProfile
 from portfolio_copilot.situation import load_situation
-from portfolio_copilot.ui import (CSS, banner_html, hero_html, intake_progress_html, payslip_status_html,
+from portfolio_copilot.ui import (CSS, adjustments_html, banner_html, hero_html, intake_progress_html, payslip_status_html,
                                   monthly_report_html, profile_html, proposal_html, salary_history_html,
                                   situation_html, stages_html, supported)
 
@@ -106,6 +108,50 @@ def make_proposal_handler(store: Store, user_id: int):
     return show
 
 
+# ---------- התאמות מוצעות (adjustments.py): ה-LLM מציע, הקוד מחליט, המשתמש מאשר ----------
+APPROVED_MSG = "✅ אישרת את ההצעה המותאמת. מעכשיו הדוח החודשי והסוכן משתמשים בה."
+REJECTED_MSG = "ההצעה הבסיסית בתוקף. ההתאמה לא נשמרה."
+NOTHING_PENDING_MSG = "❌ אין התאמה שממתינה לאישור. לחץ קודם על \"קבל הצעה\"."
+
+
+def _adjustment_view(store: Store, user_id: int, pending):
+    profile = store.load_profile(user_id)
+    return adjustment_view(build_proposal(profile), profile, pending, approved_adjustments(store, user_id))
+
+
+def make_adjustments_handler(store: Store, user_id: int):
+    """אחרי "קבל הצעה": הצעת התאמה (propose_adjustment, קריאה אחת ל-LLM) לצד ההצעה הבסיסית.
+    מחזיר (HTML, ההתאמה שממתינה לאישור או None). השכבה כבויה: ריק, בלי קריאה ל-LLM."""
+    def suggest():
+        if not adjustments_enabled():
+            return "", None
+        profile = store.load_profile(user_id)
+        pending = propose_adjustment(profile, build_proposal(profile), suggest_proposal_adjustments)
+        return adjustments_html(_adjustment_view(store, user_id, pending)), pending
+
+    return suggest
+
+
+def make_approve_handler(store: Store, user_id: int):
+    """כפתור "אשר": רק כאן התאמה נכנסת לתוקף. נשמרת ב-Store עם הסיבות. הפרופיל לא משתנה."""
+    def approve_pending(pending):
+        if pending is None or not adjustments_enabled():
+            return adjustments_html(_adjustment_view(store, user_id, None), prefix=NOTHING_PENDING_MSG), None
+        approve(store, user_id, pending)
+        return adjustments_html(_adjustment_view(store, user_id, None), prefix=APPROVED_MSG), None
+
+    return approve_pending
+
+
+def make_reject_handler(store: Store, user_id: int):
+    """כפתור "השאר בסיסית": מוחק התאמה ממתינה וגם התאמה מאושרת, אם יש."""
+    def reject_all(_pending=None):
+        reject(store, user_id)
+        return adjustments_html(_adjustment_view(store, user_id, None), prefix=REJECTED_MSG), None
+
+    return reject_all
+
+
 # ---------- ניהול חודשי ----------
 PERCENT_MODE, FIXED_MODE = "אחוז מהנטו", "סכום קבוע בשקלים"
 AMOUNT_MODES = {PERCENT_MODE: "percent", FIXED_MODE: "fixed"}
@@ -135,7 +181,8 @@ def make_monthly_handler(store: Store, user_id: int):
             report = monthly_report(store.load_profile(user_id), net, pension, study,
                                     AMOUNT_MODES.get(mode_label, ""), value,
                                     partner_net=partner_net, already_in_emergency=already,
-                                    partner_pension=partner_pension, partner_study_fund=partner_study)
+                                    partner_pension=partner_pension, partner_study_fund=partner_study,
+                                    adjustments=approved_adjustments(store, user_id))
         except ValueError as e:
             return salary_history_html(store.list_salary_events(user_id), prefix=f"❌ {e}")
         store.add_salary_event(user_id, report.model_dump(mode="json"))
@@ -231,6 +278,13 @@ def build_demo(store: Store, user_id: int):
                     to_monthly_btn = gr.Button("המשך לניהול חודשי", variant="primary")
                 proposal_btn = gr.Button("קבל הצעה", variant="primary")
                 proposal_display = gr.HTML("")
+                # התאמות מוצעות: מוצגות לצד ההצעה הבסיסית, ונכנסות לתוקף רק באישור. הדגל כבוי: לא מוצגות בכלל
+                adjustments_on = adjustments_enabled()
+                pending_adjustment = gr.State(None)
+                adjustment_display = gr.HTML("", visible=adjustments_on)
+                with gr.Row(visible=adjustments_on):
+                    approve_btn = gr.Button("אשר את ההצעה המותאמת", variant="primary")
+                    reject_btn = gr.Button("השאר את ההצעה הבסיסית", variant="secondary")
 
             # --- 3. ניהול חודשי ---
             with gr.Tab("3. ניהול חודשי", id="monthly") as monthly_tab:
@@ -289,7 +343,16 @@ def build_demo(store: Store, user_id: int):
         to_picture_btn.click(fn=lambda: gr.Tabs(selected="picture"), inputs=None, outputs=tabs).then(
             fn=refresh, inputs=None, outputs=[picture_display, stages_display])
         refresh_btn.click(fn=refresh, inputs=None, outputs=[picture_display, stages_display])
-        proposal_btn.click(fn=make_proposal_handler(store, user_id), inputs=None, outputs=proposal_display)
+        proposal_click = proposal_btn.click(fn=make_proposal_handler(store, user_id), inputs=None,
+                                            outputs=proposal_display)
+        if adjustments_on:
+            # קודם ההצעה הבסיסית (מיד, בלי LLM), ואז ההתאמה המוצעת לצידה
+            proposal_click.then(fn=make_adjustments_handler(store, user_id), inputs=None,
+                                outputs=[adjustment_display, pending_adjustment])
+            approve_btn.click(fn=make_approve_handler(store, user_id), inputs=pending_adjustment,
+                              outputs=[adjustment_display, pending_adjustment])
+            reject_btn.click(fn=make_reject_handler(store, user_id), inputs=pending_adjustment,
+                             outputs=[adjustment_display, pending_adjustment])
         monthly_defaults = make_monthly_defaults_handler(store, user_id)
         defaults_outputs = [amount_mode_in, amount_in, partner_net_in, partner_pension_in, partner_study_in,
                             partner_slip_in]

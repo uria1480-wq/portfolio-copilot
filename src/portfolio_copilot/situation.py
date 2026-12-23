@@ -15,7 +15,7 @@ SECTIONS = [
     ("עליך", [
         ("age", "גיל", "int"),
         ("marital_status", "מצב משפחתי", "text"),
-        ("employment_status", "מצב תעסוקתי", "text"),
+        ("employment_status", "מצב תעסוקתי", "list"),
     ]),
     ("תזרים חודשי", [
         ("monthly_net_income", "הכנסה נטו חודשית", "money"),
@@ -44,6 +44,8 @@ def format_value(kind: str, value) -> str:
         return EMPTY
     if kind == "money":
         return format_money(value)
+    if kind == "list":
+        return " + ".join(value)
     if kind == "years":
         return f"{value} שנים"
     return str(value)

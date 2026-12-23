@@ -83,11 +83,11 @@ def test_fresh_store_starts_clean_every_time():
     assert second.load_profile(second.get_or_create_user("demo")) == InvestorProfile()
 
 
-def test_demo_builds_with_chat_intake():
+def test_demo_builds_with_form_intake():
     store, uid = new_store()
     demo, _ = appmod.build_demo(store, uid)
     labels = {getattr(b, "label", None) for b in demo.blocks.values()}
-    assert "שיחת היכרות" in labels and "גיל" not in labels  # טופס השאלון כבר לא בשלב 1
+    assert {"גיל", "מצב תעסוקתי", "רמת סיכון"} <= labels and "שיחת היכרות" not in labels
 
 
 def test_three_stages_and_no_analysis_tab():

@@ -165,7 +165,7 @@ def test_financial_values_are_validated_in_code():
         "monthly_net_income": "14,500", "liquid_savings": 0, "employment_status": "עצמאי/ת",
         "monthly_expenses": -100, "pension_balance": "הרבה", "other_assets": True, "study_fund_balance": float("nan"),
     })
-    assert accepted == {"monthly_net_income": 14500.0, "liquid_savings": 0.0, "employment_status": "עצמאי/ת"}
+    assert accepted == {"monthly_net_income": 14500.0, "liquid_savings": 0.0, "employment_status": ["עצמאי/ת"]}
     assert set(rejected) == {"monthly_expenses", "pension_balance", "other_assets", "study_fund_balance"}
     assert p.monthly_expenses is None and p.pension_balance is None
     _, _, rejected = apply_profile_update(InvestorProfile(), {"employment_status": "אסטרונאוט"})

@@ -1,4 +1,5 @@
-"""זרימת ההיכרות דרך ה-handlers של הממשק: ראיון מלא, ערכים שנדחים, הודעת פתיחה וכרטיס ההתקדמות.
+"""בניית פרופיל בשיחה עם הסוכן, דרך ה-handler של הממשק: פרופיל מלא, ערכים שנדחים וכרטיס ההתקדמות.
+טופס ההיכרות נבדק ב-test_intake.py.
 מכאן מיובאים גם העזרים המשותפים (new_store, complete_profile, say) לשני קובצי הזרימה האחרים."""
 import json
 import os
@@ -46,16 +47,15 @@ def say(monkeypatch, handler, text, history, profile, *tool_calls, reply="הבנ
 def test_full_journey(monkeypatch):
     store, uid = new_store()
     assert not any(appmod.stage_flags(store, uid).values())
-    chat = appmod.make_intake_chat_handler(store, uid)
+    chat = appmod.make_chat_handler(store, uid)
 
-    # 1. שיחת היכרות: הפרופיל נבנה דרך הכלים, תור אחרי תור
-    history = appmod.intake_opening(store.load_profile(uid))
+    # 1. הפרופיל נבנה דרך הכלים, תור אחרי תור
+    history = []
     out, fake = say(monkeypatch, chat, "אני בן 35", history, None,
                     ("update_profile", {"age": 35}), reply="מה אופק ההשקעה?")
     msg, history, profile, panel, side_panel, stages = out
-    assert msg == "" and [m["role"] for m in history] == ["assistant", "user", "assistant"]
+    assert msg == "" and [m["role"] for m in history] == ["user", "assistant"]
     assert history[-1]["content"] == "מה אופק ההשקעה?"
-    assert fake.calls[0]["messages"][2]["content"] == appmod.INTAKE_GREETING  # הפתיח נשלח למודל כהקשר
     assert profile.age == 35 and store.load_profile(uid).age == 35
     # 12 שדות ראיון (בלי הכנסת בן/בת זוג, שעוד לא נדרשת), רמת סיכון ואישור שלה
     assert "חסרים 14" in panel and "◯ מצב משפחתי" in panel and "הכנסת בן/בת זוג" not in panel
@@ -103,8 +103,8 @@ def test_full_journey(monkeypatch):
 
 def test_rejected_value_is_not_saved(monkeypatch):
     store, uid = new_store()
-    chat = appmod.make_intake_chat_handler(store, uid)
-    out, fake = say(monkeypatch, chat, "אני בן 300", appmod.intake_opening(InvestorProfile()), None,
+    chat = appmod.make_chat_handler(store, uid)
+    out, fake = say(monkeypatch, chat, "אני בן 300", [], None,
                     ("update_profile", {"age": 300}), reply="הגיל לא נראה תקין, מה הגיל שלך?")
     assert out[2].age is None and store.load_profile(uid).age is None
     tool_result = json.loads([m for m in fake.calls[1]["messages"] if m["role"] == "tool"][0]["content"])
@@ -115,8 +115,8 @@ def test_empty_message_does_not_call_the_model(monkeypatch):
     store, uid = new_store()
     fake = FakeClient([Msg(content="לא אמור להגיע")])
     monkeypatch.setattr(agent, "client", fake)
-    history = appmod.intake_opening(InvestorProfile())
-    out = appmod.make_intake_chat_handler(store, uid)("   ", history, None)
+    history = []
+    out = appmod.make_chat_handler(store, uid)("   ", history, None)
     assert out[1] == history and fake.calls == []
 
 
@@ -128,13 +128,8 @@ def test_model_error_keeps_profile_and_shows_message(monkeypatch):
         raise RuntimeError("timeout")
 
     monkeypatch.setattr(agent, "client", SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=boom))))
-    out = appmod.make_intake_chat_handler(store, uid)("היי", [], None)
+    out = appmod.make_chat_handler(store, uid)("היי", [], None)
     assert "שגיאה" in out[1][-1]["content"] and out[2].age == 40 and store.load_profile(uid).age == 40
-
-
-def test_opening_message_depends_on_profile():
-    assert appmod.intake_opening(InvestorProfile())[0]["content"] == appmod.INTAKE_GREETING
-    assert appmod.intake_opening(complete_profile())[0]["content"] == appmod.INTAKE_DONE_GREETING
 
 
 def test_intake_progress_card():

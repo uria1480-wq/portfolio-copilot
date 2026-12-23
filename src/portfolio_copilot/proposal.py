@@ -12,13 +12,12 @@ from pydantic import BaseModel, Field
 from portfolio_copilot.restrictions import (ASSET_CLASSES, BOND_GROUP, CORP_BONDS, EQUITY_CLASSES, EQUITY_GROUP,
                                             GOV_BONDS, MONEY_MARKET, US_EQUITY, WORLD_EQUITY, apply_restrictions,
                                             blocked_classes, blocked_groups, emergency_asset_class)
-from portfolio_copilot.schemas import InvestorProfile, format_money
+from portfolio_copilot.schemas import SALARIED, SELF_EMPLOYED, InvestorProfile, format_money
 
 # ---------- קבועים (לשנות כאן) ----------
 # חוק 1: קרן חירום, בחודשי הוצאות
-EMERGENCY_MONTHS_TWO_INCOMES = 3   # שכיר/ה עם בן/בת זוג שיש להם הכנסה נטו חיובית
+EMERGENCY_MONTHS_TWO_INCOMES = 3   # שכיר/ה (ולא גם עצמאי/ת) עם בן/בת זוג שיש להם הכנסה נטו חיובית
 EMERGENCY_MONTHS_DEFAULT = 6
-SALARIED_STATUS = "שכיר/ה"
 
 # חוק 2: חוב
 DEBT_TO_INCOME_LIMIT = 0.30
@@ -105,8 +104,10 @@ class Proposal(BaseModel):
 
 # ---------- חוקים ----------
 def emergency_target_months(profile: InvestorProfile) -> int:
-    """חוק 1: 3 חודשים לשכיר/ה עם בן/בת זוג שמכניסים נטו חיובי. אחרת 6."""
-    two_incomes = (profile.employment_status == SALARIED_STATUS
+    """חוק 1: 3 חודשים לשכיר/ה עם בן/בת זוג שמכניסים נטו חיובי. אחרת 6.
+    מי שגם שכיר/ה וגם עצמאי/ת מקבל/ת 6: חלק מההכנסה פחות יציב, ולכן בוחרים בצד הזהיר."""
+    statuses = profile.employment_status or []
+    two_incomes = (SALARIED in statuses and SELF_EMPLOYED not in statuses
                    and profile.is_partnered()
                    and (profile.spouse_monthly_net_income or 0) > 0)
     return EMERGENCY_MONTHS_TWO_INCOMES if two_incomes else EMERGENCY_MONTHS_DEFAULT

@@ -19,6 +19,45 @@ def normalize_note(text) -> str:
     return " ".join(str(text).split())
  
  
+LIFE_STAGES = ("נוער", "סטודנט", "משפחה צעירה", "לקראת פרישה", "פנסיונר")
+RISK_LEVELS = ("שמרני", "מאוזן", "אגרסיבי")
+SALARIED, SELF_EMPLOYED, NOT_WORKING = "שכיר/ה", "עצמאי/ת", "לא עובד/ת"
+EMPLOYMENT_OPTIONS = (SALARIED, SELF_EMPLOYED, NOT_WORKING, "סטודנט/ית", "חייל/ת", "פנסיונר/ית", "תלמיד/ה")
+MAX_INCOME_SOURCES = 6
+MAX_SOURCE_DESCRIPTION = 80
+MAX_GOALS = 4
+MAX_LIFE_STAGE_TEXT = 300
+
+
+def employment_conflict(statuses) -> bool:
+    """הצירוף היחיד שסותר את עצמו: "לא עובד/ת" יחד עם שכיר/ה או עצמאי/ת. כל שאר הצירופים מותרים."""
+    return NOT_WORKING in statuses and (SALARIED in statuses or SELF_EMPLOYED in statuses)
+
+
+class IncomeSource(BaseModel):
+    """מקור הכנסה אחד של המשתמש, כשיש כמה (למשל משרת סטודנט ועסק קטן). נאסף מהטקסט החופשי בטופס."""
+    kind: Literal[EMPLOYMENT_OPTIONS]
+    description: str = ""
+    monthly_net: Optional[float] = Field(default=None, ge=0)
+    variable: Optional[bool] = None  # True = הכנסה משתנה, False = קבועה, None = לא נאמר
+
+    @field_validator("description")
+    @classmethod
+    def _clean_description(cls, value: str) -> str:
+        return normalize_note(value)[:MAX_SOURCE_DESCRIPTION]
+
+
+class Goal(BaseModel):
+    """יעד אחד, כשלמשתמש יש כמה (למשל דירה בעוד 5 שנים וגם פנסיה). נאסף מהטקסט החופשי בטופס."""
+    description: str
+    years: Optional[float] = Field(default=None, ge=0, le=80)  # בעוד כמה שנים, רק אם נאמר
+
+    @field_validator("description")
+    @classmethod
+    def _clean_description(cls, value: str) -> str:
+        return normalize_note(value)[:MAX_SOURCE_DESCRIPTION]
+
+
 class InvestorProfile(BaseModel):
     """פרופיל משקיע הוליסטי המותאם לכל שלב בחיים"""
  
@@ -29,6 +68,11 @@ class InvestorProfile(BaseModel):
         description="שלב בחיים: נוער / סטודנט / משפחה צעירה / לקראת פרישה / פנסיונר",
     )
  
+    life_stage_text: Optional[str] = Field(
+        default=None, max_length=MAX_LIFE_STAGE_TEXT,
+        description="שלב בחיים במילים של המשתמש, כמו שנכתב בטופס. נשמר תמיד, גם כש-life_stage הוא רק הקירוב שלו",
+    )
+
     # היקף ותזרים
     initial_amount: Optional[float] = Field(default=None, description="סכום ראשוני להשקעה (אם צוין)")
     monthly_deposit: Optional[float] = Field(default=None, description="הפקדה חודשית מתוכננת (אם צוינה)")
@@ -41,6 +85,9 @@ class InvestorProfile(BaseModel):
     investment_goal: Optional[str] = Field(
         default=None,
         description="מטרת ההשקעה העיקרית (עצמאות כלכלית, דירה, פנסיה, בר מצווה וכו')",
+    )
+    goals: List[Goal] = Field(
+        default_factory=list, description="פירוט היעדים, כשיש כמה. החישוב משתמש ב-investment_horizon_years"
     )
     relevant_vehicles: List[str] = Field(
         default_factory=list,
@@ -70,7 +117,11 @@ class InvestorProfile(BaseModel):
     spouse_monthly_net_income: Optional[float] = Field(
         default=None, ge=0, description="הכנסה נטו חודשית של בן/בת הזוג. נדרשת רק לנשוי או ידוע בציבור"
     )
-    employment_status: Optional[str] = Field(default=None, description="מצב תעסוקתי")
+    # רשימה ולא ערך אחד: אפשר להיות גם שכיר/ה, גם סטודנט/ית וגם עצמאי/ת. פרופיל ישן עם מחרוזת נטען כרשימה
+    employment_status: Optional[List[str]] = Field(default=None, description="מצב תעסוקתי, אחד או יותר")
+    income_sources: List[IncomeSource] = Field(
+        default_factory=list, description="פירוט מקורות ההכנסה, כשיש כמה. נשמר אחרי אישור המשתמש (intake.py)"
+    )
     monthly_net_income: Optional[float] = Field(default=None, ge=0, description="הכנסה נטו חודשית")
     monthly_expenses: Optional[float] = Field(default=None, ge=0, description="הוצאות חודשיות")
     liquid_savings: Optional[float] = Field(default=None, ge=0, description="כסף נזיל וחסכונות בבנק")
@@ -87,6 +138,11 @@ class InvestorProfile(BaseModel):
         default_factory=list,
         description="הערות קצרות על אירועים קרובים בחיים שמשפיעים על הכסף (חתונה, דירה, מחלה, שינוי עבודה)",
     )
+
+    @field_validator("employment_status", mode="before")
+    @classmethod
+    def _status_as_list(cls, value):
+        return [value] if isinstance(value, str) else value or None
 
     @field_validator("life_notes")
     @classmethod
@@ -136,9 +192,6 @@ class InvestorProfile(BaseModel):
         return missing
 
 
-LIFE_STAGES = ("נוער", "סטודנט", "משפחה צעירה", "לקראת פרישה", "פנסיונר")
-RISK_LEVELS = ("שמרני", "מאוזן", "אגרסיבי")
-EMPLOYMENT_OPTIONS = ("שכיר/ה", "עצמאי/ת", "לא עובד/ת", "סטודנט/ית", "חייל/ת", "פנסיונר/ית", "תלמיד/ה")
 MARITAL_OPTIONS = ("רווק", "נשוי", "ידוע בציבור", "גרוש", "אלמן")
 PARTNERED_STATUSES = ("נשוי", "ידוע בציבור")
 AMOUNT_FIELDS = ("spouse_monthly_net_income", "monthly_net_income", "monthly_expenses", "liquid_savings",
@@ -205,6 +258,16 @@ def _choice(options):
     return check
 
 
+def _employment(value):
+    """מצב אחד (מחרוזת) או כמה (רשימה) -> רשימה בסדר קבוע. נדחים רק ערך לא מוכר וצירוף שסותר את עצמו."""
+    items = [value] if isinstance(value, str) else value
+    if not isinstance(items, (list, tuple)) or not items or any(x not in EMPLOYMENT_OPTIONS for x in items):
+        return None, f"ערך לא חוקי. אפשר לבחור אחד או יותר: {' / '.join(EMPLOYMENT_OPTIONS)}"
+    if employment_conflict(items):
+        return None, f"\"{NOT_WORKING}\" לא מסתדר עם \"{SALARIED}\" או \"{SELF_EMPLOYED}\". צריך לבחור מה נכון"
+    return [o for o in EMPLOYMENT_OPTIONS if o in items], None
+
+
 def _bool(value):
     if not isinstance(value, bool):
         return None, "צריך להיות true או false"
@@ -222,7 +285,7 @@ PROFILE_VALIDATORS = {
     "recommended_risk_level": _choice(RISK_LEVELS),
     "risk_confirmed": _bool,
     "agent_reasoning": _text,
-    "employment_status": _choice(EMPLOYMENT_OPTIONS),
+    "employment_status": _employment,
     "marital_status": _choice(MARITAL_OPTIONS),
     **{field: (lambda v: _number(v, 0)) for field in AMOUNT_FIELDS},
 }

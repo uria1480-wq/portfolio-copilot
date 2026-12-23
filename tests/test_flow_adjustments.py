@@ -47,8 +47,8 @@ def suggest(monkeypatch, store, uid, content=ANSWER):
 
 def test_full_journey_interview_to_monthly_report(monkeypatch):
     store, uid = new_store()
-    chat = appmod.make_intake_chat_handler(store, uid)
-    history = appmod.intake_opening(store.load_profile(uid))
+    chat = appmod.make_chat_handler(store, uid)
+    history = []
     start = complete_profile(**PROFILE).model_copy(update={"risk_confirmed": False})
     store.save_profile(uid, start)
 

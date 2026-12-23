@@ -31,7 +31,7 @@ def test_supported_filters_unknown_params():
 
 def test_hero_describes_current_flow_without_documents():
     out = hero_html()
-    assert "ראיון, תמונת מצב, הצעה וניהול חודשי" in out and "מסמכים" not in out
+    assert "היכרות, תמונת מצב, הצעה וניהול חודשי" in out and "מסמכים" not in out
 
 
 def test_money_is_formatted_in_one_place():

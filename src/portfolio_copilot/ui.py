@@ -3,9 +3,10 @@ import html
 import inspect
 
 from portfolio_copilot.adjustments import FACTOR_LABELS, AdjustmentView
+from portfolio_copilot.intake import IntakeDetails
 from portfolio_copilot.monthly import MonthlyReport, history_row
 from portfolio_copilot.proposal import Proposal
-from portfolio_copilot.schemas import InvestorProfile, format_money
+from portfolio_copilot.schemas import Goal, IncomeSource, InvestorProfile, format_money
 
 
 def esc(value) -> str:
@@ -52,6 +53,8 @@ footer { display: none !important; }
 .pc-hero h1 { margin: 0 0 6px; font-size: 30px; font-weight: 800; letter-spacing: -0.5px; color:#fff; direction: ltr; text-align: right; }
 .pc-hero p { margin: 0; font-size: 16px; opacity: .92; color:#fff; }
 .pc-hero .pc-chip { background: rgba(255,255,255,.18); color: #fff; }
+
+.pc-form-title { direction: rtl; text-align: right; margin: 14px 0 2px; font-size: 18px; color: var(--pc-ink); }
 
 .pc-card {
   direction: rtl; text-align: right; background: var(--pc-card); color: var(--pc-ink);
@@ -122,7 +125,7 @@ def hero_html() -> str:
     return (
         '<div class="pc-hero"><div>'
         "<h1>Portfolio Copilot</h1>"
-        "<p>סוכן השקעות אישי: ראיון, תמונת מצב, הצעה וניהול חודשי</p>"
+        "<p>סוכן השקעות אישי: היכרות, תמונת מצב, הצעה וניהול חודשי</p>"
         "</div>"
         '<span class="pc-chip">פרויקט אקדמי · לא ייעוץ השקעות או פנסיה מורשה</span></div>'
     )
@@ -207,7 +210,7 @@ def profile_html(profile: InvestorProfile) -> str:
                     else _value("אין", muted=True))
 
     reasoning = (f'<div class="pc-quote">{esc(profile.agent_reasoning)}</div>' if profile.agent_reasoning
-                 else '<div class="pc-empty">הסוכן ינמק את ההמלצה שלו במהלך השיחה.</div>')
+                 else '<div class="pc-empty">רמת הסיכון היא הבחירה שלך, ואפשר לשנות אותה בטופס או בשיחה עם הסוכן.</div>')
 
     return (
         '<div class="pc-card">'
@@ -220,6 +223,9 @@ def profile_html(profile: InvestorProfile) -> str:
         + _field("אופי התיק", cash_html)
         + _field("מכשירים רלוונטיים", vehicles, full=True)
         + _field("מגבלות שלי", restrictions, full=True)
+        + (_field("יעדים", _chips(map(goal_text, profile.goals)), full=True) if profile.goals else "")
+        + (_field("מקורות הכנסה", _chips(map(income_source_text, profile.income_sources)), full=True)
+           if profile.income_sources else "")
         + (_field("מה קרוב בחיים", _chips(profile.life_notes), full=True) if profile.life_notes else "")
         + "</div>" + reasoning + "</div>"
     )
@@ -274,7 +280,7 @@ PROFILE_FIELD_LABELS = {
 
 
 def intake_progress_html(profile: InvestorProfile) -> str:
-    """מה כבר נאסף בשיחת ההיכרות ומה עוד חסר. הנתונים מגיעים מהפרופיל השמור, לא מהמודל."""
+    """מה כבר נאסף בטופס ההיכרות (או תוקן בשיחה) ומה עוד חסר. הנתונים מגיעים מהפרופיל השמור, לא מהמודל."""
     missing = set(profile.missing_fields())
     if not profile.risk_confirmed:  # missing_fields מדלג על האישור כל עוד אין רמת סיכון
         missing.add("risk_confirmed")
@@ -291,6 +297,40 @@ def intake_progress_html(profile: InvestorProfile) -> str:
         if key != "spouse_monthly_net_income" or profile.is_partnered())
     return head + ('<div class="pc-card"><div class="pc-card-head"><h3>התקדמות ההיכרות</h3>' + status + "</div>"
                    f'<div class="pc-chips">{chips}</div></div>')
+
+
+def form_errors_html(errors: dict[str, str]) -> str:
+    """מה לתקן בטופס, לפי שם השדה. הטופס לא נשמר עד שהכול תקין."""
+    items = [f"{PROFILE_FIELD_LABELS.get(field, field)}: {reason}" for field, reason in errors.items()]
+    return banner_html("❌ הטופס עוד לא נשמר. מה צריך לתקן:") + _card("לתיקון", _bullets(items))
+
+
+def income_source_text(source: IncomeSource) -> str:
+    """מקור הכנסה בשורה אחת: "עצמאי/ת: תיקון מחשבים, ₪1,500 בחודש, משתנה"."""
+    parts = [source.description] if source.description else []
+    parts.append(f"{format_money(source.monthly_net)} בחודש" if source.monthly_net is not None else "בלי סכום")
+    if source.variable is not None:
+        parts.append("משתנה" if source.variable else "קבועה")
+    return f"{source.kind}: " + ", ".join(parts)
+
+
+def goal_text(goal: Goal) -> str:
+    return goal.description + (f", בעוד {goal.years:g} שנים" if goal.years is not None else "")
+
+
+def details_html(details: IntakeDetails, warnings: list[str]) -> str:
+    """"כך הבנתי": מה חולץ מהטקסט החופשי, לפני שהמשתמש מאשר."""
+    blocks = [(title, items) for title, items in (
+        ("שלב בחיים", [details.life_stage] if details.life_stage else []),
+        ("יעדים", [goal_text(g) for g in details.goals]),
+        ("מצב תעסוקתי", [" + ".join(details.employment_status)] if details.employment_status else []),
+        ("מקורות הכנסה", [income_source_text(s) for s in details.income_sources]),
+        ("מה עוד משפיע", details.life_notes),
+        ("כדאי לבדוק", warnings),
+        ("שאלה אליך", [details.question] if details.question else [])) if items]
+    if not blocks:
+        return ""
+    return _card("כך הבנתי ממה שכתבת", "".join(f"<h4>{esc(title)}</h4>" + _bullets(items) for title, items in blocks))
 
 
 def situation_html(view: dict, prefix: str = "") -> str:

@@ -45,7 +45,8 @@ def test_full_profile_shows_all_values_with_interview_source():
     for key in PROFILE_KEYS:
         assert r[key]["source"] == "ראיון" and r[key]["status"] == "known", key
         assert r[key]["display"] == format_value("money" if isinstance(r[key]["value"], float) else
-                                                 "years" if key == "investment_horizon_years" else "text",
+                                                 "years" if key == "investment_horizon_years" else
+                                                 "list" if key == "employment_status" else "text",
                                                  r[key]["value"])
     assert r["spouse_monthly_net_income"]["display"] == "₪11,000"
     assert r["investment_horizon_years"]["display"] == "12 שנים" and r["marital_status"]["display"] == "נשוי"

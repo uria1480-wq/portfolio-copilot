@@ -50,7 +50,11 @@ PROFILE_TOOL_SPECS = [
                         "type": "number",
                         "description": "הכנסה נטו חודשית של בן/בת הזוג בשקלים, לא שלילית. רק לנשוי או ידוע בציבור",
                     },
-                    "employment_status": {"type": "string", "enum": list(EMPLOYMENT_OPTIONS)},
+                    "employment_status": {
+                        "type": "array", "items": {"type": "string", "enum": list(EMPLOYMENT_OPTIONS)},
+                        "description": "כל המצבים התעסוקתיים יחד, אחד או יותר (למשל גם שכיר/ה וגם סטודנט/ית). "
+                                       "הרשימה מחליפה את הקודמת, ולכן שלח גם מצבים קיימים שעדיין נכונים",
+                    },
                     "monthly_net_income": {"type": "number", "description": "הכנסה נטו חודשית בשקלים, לא שלילית"},
                     "monthly_expenses": {"type": "number", "description": "הוצאות חודשיות בשקלים, לא שליליות"},
                     "liquid_savings": {"type": "number", "description": "כסף נזיל וחסכונות בבנק בשקלים, לא שלילי"},

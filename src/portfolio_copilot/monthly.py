@@ -47,8 +47,18 @@ def amount_from_percent_of_net(profile: InvestorProfile, percent) -> tuple[float
     return amount, f"סכום להשקעה: {pct:g}% מהנטו שלך בפרופיל ({format_money(net)}) = {format_money(amount)}."
 
 
+MONTH_CHOICES = 12
+
+
+def month_choices(today: date | None = None) -> list[str]:
+    """החודשים שאפשר לדווח עליהם (YYYY-MM): החודש הנוכחי ואחורה, MONTH_CHOICES בסך הכול."""
+    today = today or date.today()
+    last = today.year * 12 + today.month - 1
+    return [f"{m // 12}-{m % 12 + 1:02d}" for m in range(last, last - MONTH_CHOICES, -1)]
+
+
 def emergency_deposited(history: list[dict]) -> float:
-    """סך מה שכבר הופנה לקרן החירום בדיווחים חודשיים קודמים (מההיסטוריה השמורה).
+    """סך מה שכבר הופנה לקרן החירום בדיווחים שעדיין לא כלולים בפרופיל (Store.list_new_reports).
     רשומות ישנות בלי allocation נספרות כ-0."""
     total = sum(float((e.get("allocation") or {}).get("emergency_amount") or 0) for e in history)
     return round(total, 2)
@@ -185,11 +195,15 @@ def monthly_report(profile: InvestorProfile, net: float, pension: float | None, 
                    amount_mode: str, amount_value: float, today: date | None = None,
                    partner_net: float | None = None, already_in_emergency: float = 0.0,
                    partner_pension: float | None = None, partner_study_fund: float | None = None,
-                   adjustments: ProposalAdjustments | None = None) -> MonthlyReport:
+                   adjustments: ProposalAdjustments | None = None, period: str | None = None) -> MonthlyReport:
     """הדיווח החודשי: כמה מושקע החודש (סכום קבוע או אחוז), ואיך הוא מתחלק (allocate_monthly).
     amount_mode הוא "fixed" (שקלים) או "percent" (25 = 25%). האחוז חל על הנטו שלך,
-    ואם הוזן נטו בן/בת הזוג, על הנטו המשותף. פנסיה והשתלמות מסוכמות לשני בני הזוג. אין מכירות."""
+    ואם הוזן נטו בן/בת הזוג, על הנטו המשותף. פנסיה והשתלמות מסוכמות לשני בני הזוג. אין מכירות.
+    period: חודש הדיווח מתוך month_choices. None: החודש הנוכחי."""
     today = today or date.today()
+    period = period or month_choices(today)[0]
+    if period not in month_choices(today):
+        raise ValueError(f"אפשר לדווח על החודש הנוכחי או על {MONTH_CHOICES - 1} החודשים שלפניו")
     if not profile.is_partnered():
         # השדות לא מוצגים למי שלא נשוי/בזוגיות, אז ערכים שנשארו בהם לא נספרים
         partner_net = partner_pension = partner_study_fund = None
@@ -221,7 +235,7 @@ def monthly_report(profile: InvestorProfile, net: float, pension: float | None, 
     p_study = round(partner_study_fund, 2) if partner_study_fund is not None else None
     total_pension = round(own_pension + (p_pension or 0), 2)
     total_study = round(own_study + (p_study or 0), 2)
-    return MonthlyReport(period=today.strftime("%Y-%m"), net=round(net, 2), pension_contributions=own_pension,
+    return MonthlyReport(period=period, net=round(net, 2), pension_contributions=own_pension,
                          study_fund_contributions=own_study,
                          partner_net=round(partner_net, 2) if combined else None,
                          partner_pension=p_pension, partner_study_fund=p_study,

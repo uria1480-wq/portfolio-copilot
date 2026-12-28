@@ -10,6 +10,7 @@ from portfolio_copilot.adjustments import ProposalAdjustments, suggest_adjustmen
 from portfolio_copilot.documents import extract_json, read_document
 from portfolio_copilot.intake import IntakeDetails, extract_details
 from portfolio_copilot.agent_tools import NO_BUY_PHRASE, PROFILE_TOOLS, run_profile_tool, run_tool, tool_specs
+from portfolio_copilot.situation import update_balances
 
 load_dotenv()
 
@@ -291,6 +292,8 @@ def chat_step(messages_history: list[dict], current_profile: InvestorProfile,
                     profile_tool_ran = True
                     result, new_profile = run_profile_tool(call.function.name, args, current_profile, today,
                                                            user_message)
+                    new_profile = update_balances(store, user_id, current_profile, new_profile,
+                                                  result.get("accepted") or {})
                     if new_profile != current_profile:
                         current_profile = new_profile
                         prompt_messages[1] = profile_message(current_profile)

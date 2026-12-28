@@ -4,7 +4,6 @@ import re
 from datetime import date
 
 from portfolio_copilot.adjustments import apply_adjustments, approved_adjustments, describe, effective_adjustments
-from portfolio_copilot.db import ALL_HISTORY
 from portfolio_copilot.monthly import allocate_monthly, amount_from_percent_of_net, emergency_deposited
 from portfolio_copilot.proposal import build_proposal
 from portfolio_copilot.restrictions import ASSET_CLASSES, ASSET_GROUPS, classes_blocked_by, restriction_target
@@ -321,7 +320,7 @@ def run_tool(name: str, args: dict, store, user_id: int, profile: InvestorProfil
                 amount = profile.monthly_deposit
             if amount is None:
                 return {"error": "לא צוין סכום, ובפרופיל אין הפקדה חודשית"}
-            already = emergency_deposited(store.list_salary_events(user_id, limit=ALL_HISTORY))
+            already = emergency_deposited(store.list_new_reports(user_id))
             result = allocate_monthly(profile, float(amount), today, already,
                                       approved_adjustments(store, user_id)).model_dump(mode="json")
             if percent_reason:

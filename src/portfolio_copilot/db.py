@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS salary_events (
 """
 
 
+USER_TABLES = ("profiles", "documents", "state", "salary_events", "holdings", "deposits", "plans")
 ALL_HISTORY = -1  # SQLite: LIMIT -1 הוא בלי הגבלה
 IN_PROFILE_KEY = "reports_in_profile"  # טבלת state: החודשים שכבר כלולים בסכומים שבפרופיל
 
@@ -152,6 +153,12 @@ class Store:
     def delete_state(self, user_id: int, key: str) -> None:
         with self.conn:
             self.conn.execute("DELETE FROM state WHERE user_id = ? AND key = ?", (user_id, key))
+
+    def reset_user(self, user_id: int) -> None:
+        """מוחק את כל מה שנשמר על המשתמש: פרופיל, הגבלות, דיווחים, תלושים והתאמה מאושרת. אי אפשר לשחזר."""
+        with self.conn:
+            for table in USER_TABLES:
+                self.conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
 
     # --- דיווחים חודשיים ---
     # שורה אחת לכל חודש. דיווחים שנשמרו לפני העדכון האחרון של הסכומים בפרופיל כבר כלולים בהם (mark_reports_in_profile)

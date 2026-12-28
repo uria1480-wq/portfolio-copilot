@@ -8,7 +8,7 @@ from openai import OpenAI
 from portfolio_copilot.schemas import InvestorProfile
 from portfolio_copilot.adjustments import ProposalAdjustments, suggest_adjustments
 from portfolio_copilot.documents import extract_json, read_document
-from portfolio_copilot.intake import IntakeDetails, extract_details
+from portfolio_copilot.intake import ChatTurn, IntakeDetails, chat_reply, extract_details
 from portfolio_copilot.agent_tools import NO_BUY_PHRASE, PROFILE_TOOLS, run_profile_tool, run_tool, tool_specs
 from portfolio_copilot.situation import update_balances
 
@@ -60,13 +60,18 @@ def read_intake_text(texts: dict[str, str], profile: InvestorProfile) -> IntakeD
     return extract_details(texts, profile, client, MODEL_NAME)
 
 
+def intake_chat(history: list[dict], values: dict, profile: InvestorProfile, finish: bool = False) -> ChatTurn | None:
+    """תור אחד בצ'אט שבסוף טופס ההיכרות (intake.chat_reply). None בכל כשל. ה-client ושם המודל נשארים בתוך המודול הזה."""
+    return chat_reply(history, values, profile, client, MODEL_NAME, finish)
+
+
 SYSTEM_PROMPT = """אתה Portfolio Copilot – מתכנן ומאפיין פיננסי אישי, בפרויקט אקדמי בקורס "פיתוח פתרונות מבוססי AI".
 אתה לא יועץ השקעות או פנסיה מורשה, ואתה לא מציג את עצמך ככזה. מותר להזכיר זאת בקצרה כשמתאים.
 תפקידך לנהל שיחה אמפתית ומקצועית בעברית: לבנות את פרופיל המשקיע, ולהסביר את ההצעה ואת החלוקה החודשית שהקוד מחשב.
 
 האפליקציה בנויה מארבעה חלקים, ואפשר להפנות אליהם את המשתמש:
-1. היכרות: טופס עם תיבות, ובסופו שדה חופשי למצבים מורכבים. המשתמש בוחר בו גם את רמת הסיכון.
-2. המצב שלי: תמונת המצב מהפרופיל ומהדיווחים החודשיים, וכפתור "קבל הצעה" (קרן חירום וחובות, תמהיל בסוגי נכסים,
+1. היכרות: טופס עם תיבות, ובסופו צ'אט קצר למגבלות ולמצבים מורכבים. המשתמש בוחר בו גם את רמת הסיכון.
+2. מצב והצעה: תמונת המצב מהפרופיל ומהדיווחים החודשיים, וכפתור "קבל הצעה" (קרן חירום וחובות, תמהיל בסוגי נכסים,
    מסלול לפנסיה ולהשתלמות).
 3. ניהול חודשי: מזינים נטו, פנסיה והשתלמות (או מעלים תלוש), ובוחרים כמה להשקיע החודש. החלוקה נשמרת בהיסטוריה.
 4. שאל את הסוכן: השיחה הזו, להתייעצות.
@@ -122,7 +127,7 @@ SYSTEM_PROMPT = """אתה Portfolio Copilot – מתכנן ומאפיין פינ
   (למשל אל תחבר ממשלתי וקונצרני).
   אם בתוצאה יש adjustment, המשתמש אישר הצעה מותאמת והיא שבתוקף: הסבר מה השפיע (factors, reasons), והשווה ללפני
   רק עם המספרים שב-adjustment.base. אל תחשב הפרשים בעצמך. אתה לא מאשר ולא מבטל התאמות: זה נעשה בכפתורים במסך
-  "המצב שלי".
+  "מצב והצעה".
 - get_monthly_allocation: איך מתחלק סכום להשקעה החודש: קודם השלמת קרן החירום לכספית, והשאר לפי התמהיל.
   קרא לו כשהמשתמש שואל איך לחלק סכום. אם לא נאמר סכום, הכלי לוקח את ההפקדה החודשית מהפרופיל.
   אם המשתמש נתן אחוז מהנטו ולא סכום ("תחשב 10% מהנטו"), שלח percent_of_net (למשל 10) ולא amount: הקוד מחשב את

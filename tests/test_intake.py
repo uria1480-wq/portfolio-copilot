@@ -20,6 +20,7 @@ from portfolio_copilot.intake import (FORM_FIELDS, IntakeDetails, amounts_in_tex
                                       details_messages, details_warnings, extract_details, form_values, texts_for_llm,
                                       years_in_text)
 from portfolio_copilot.proposal import emergency_target_months
+from portfolio_copilot.proposal import build_proposal
 from portfolio_copilot.schemas import InvestorProfile
 
 THREE = ["שכיר/ה", "עצמאי/ת", "סטודנט/ית"]
@@ -52,6 +53,15 @@ def test_form_completes_the_profile_without_llm():
     p = filled()
     assert p.missing_fields() == [] and p.is_complete() and p.risk_confirmed
     assert p.employment_status == ["שכיר/ה", "סטודנט/ית"] and p.unknown_fields == ["pension_balance"]
+
+
+def test_monthly_deposit_can_be_unknown():
+    assert filled(monthly_deposit="0").monthly_deposit == 0  # 0 הוא תשובה, לא "לא יודע"
+    p = filled(monthly_deposit=None, unknown_fields=["pension_balance", "monthly_deposit"])
+    assert p.is_complete() and p.monthly_deposit is None and p.unknown_fields == ["pension_balance", "monthly_deposit"]
+    proposal = build_proposal(p)  # התמהיל וקרן החירום מחושבים גם בלי הסכום
+    assert proposal.capital and proposal.capital.allocation and proposal.capital.monthly_deposit is None
+    assert proposal.safety.months_to_fill is None
 
 
 def test_all_three_statuses_are_kept():
@@ -123,9 +133,9 @@ def test_form_values_round_trip():
 
 # ---------- מה נשלח ל-LLM ----------
 def test_only_written_text_goes_to_the_llm():
-    assert texts_for_llm(FORM, None) == {} and texts_for_llm({**FORM, "employment_status": THREE}, " ") == {}
-    assert texts_for_llm({**FORM, "life_stage_text": "סטודנט ", "investment_goal": "דירה וגם פנסיה"}, "א") == {
-        "שלב בחיים": "סטודנט", "יעד": "דירה וגם פנסיה", "הערות": "א"}
+    assert texts_for_llm(FORM) == {} and texts_for_llm({**FORM, "employment_status": THREE}) == {}
+    assert texts_for_llm({**FORM, "life_stage_text": "סטודנט ", "investment_goal": "דירה וגם פנסיה"}) == {
+        "שלב בחיים": "סטודנט", "יעד": "דירה וגם פנסיה"}
 
 
 # ---------- חילוץ ----------
@@ -223,9 +233,9 @@ def test_agent_tool_accepts_several_statuses():
 
 
 # ---------- דרך ה-handlers של הממשק ----------
-def submit(store, uid, free="", **kw):
+def submit(store, uid, **kw):
     values = {**FORM, **kw}
-    return appmod.make_form_handler(store, uid)(*[values[f] for f in FORM_FIELDS], free)
+    return appmod.make_form_handler(store, uid)(*[values[f] for f in FORM_FIELDS])
 
 
 def test_form_journey_with_approval(monkeypatch):
@@ -233,8 +243,8 @@ def test_form_journey_with_approval(monkeypatch):
     fake = FakeLLM(json.dumps(ANSWER, ensure_ascii=False))
     monkeypatch.setattr(agent, "client", fake)
 
-    status, texts, profile, *_ = submit(store, uid, free=TEXT, life_stage_text="סטודנט עם עסק")
-    assert texts == {"שלב בחיים": "סטודנט עם עסק", "הערות": TEXT} and fake.calls == [] and store.load_profile(uid) == profile  # נשמר לפני ה-LLM
+    status, texts, profile, *_ = submit(store, uid, life_stage_text="סטודנט עם עסק", investment_goal=TEXT)
+    assert texts == {"שלב בחיים": "סטודנט עם עסק", "יעד": TEXT} and fake.calls == [] and store.load_profile(uid) == profile  # נשמר לפני ה-LLM
     assert not store.load_profile(uid).missing_fields()
 
     _, html, pending, _ = appmod.make_details_handler(store, uid)(texts)
@@ -264,7 +274,7 @@ def test_no_text_means_no_llm_call_and_failure_keeps_the_form(monkeypatch):
 
 def test_invalid_form_shows_field_name_and_skips_llm():
     store, uid = new_store()
-    status, text, *_ = submit(store, uid, free="משהו", age=None)
+    status, text, *_ = submit(store, uid, life_stage_text="משהו", age=None)
     assert "גיל" in status and "עוד לא נשמר" in status and text == {} and store.load_profile(uid) == InvestorProfile()
 
 

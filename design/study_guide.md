@@ -66,7 +66,7 @@
 - **הדגל:** `ADJUSTMENTS_ENABLED=false` ב-`.env` מכבה הכול: אין קריאה ל-LLM, הכפתורים מוסתרים, והתאמה שאושרה קודם לא נקראת.
 - **איך בודקים:** `tests/test_adjustments.py` (גבולות, כללים, 20 פרופילים אקראיים, התאמה בין ההצעה לדוח החודשי), `tests/test_suggest_adjustments.py` (LLM מזויף: תקין, שבור, חריגה, גורם לא מוכר, הזרקה), `tests/test_flow_adjustments.py` (מקצה לקצה). מול Gemini: `evals/run_adjustments.py`.
 
-### 4. `situation.py`: "המצב שלי"
+### 4. `situation.py`: "מצב והצעה"
 - **מה הוא עושה:** מכין את תמונת המצב: כל שדה עם ערך ומקור ("ראיון" / "דיווח חודשי"), ומה חסר.
 - **מה נכנס:** פרופיל והיסטוריית דיווחים.
 - **מה יוצא:** מילון עם `sections`, `total` ו-`gaps`.
@@ -153,7 +153,7 @@
 
 ### מסלול 2: לחיצה על "קבל הצעה"
 1. **`app.py`**: `proposal_btn.click` קורא ל-`make_proposal_handler(...).show`.
-2. `store.load_profile(user_id)`: הפרופיל השמור, אחרי אימות Pydantic.
+2. `app.current_profile`: הפרופיל השמור (`store.load_profile`, אחרי אימות Pydantic) ועוד הדיווחים שעדיין לא כלולים בו (`situation.with_reports`).
 3. **`proposal.build_proposal(profile)`** (בלי LLM):
    - `_needs` יוצר את `need(...)`, שרושם ב-`missing` כל שדה חסר.
    - **ביטחון:** `_emergency` (יעד = `emergency_target_months` × הוצאות, חוסר = יעד − נזיל). אם יש הפקדה חודשית, `months_to_fill = ceil(חוסר / הפקדה)`. יחס חוב = החזרים / נטו, ומעל 0.30 נוסף צעד.
@@ -178,7 +178,7 @@
    2. **`monthly.monthly_report`**: שדות בן/בת הזוג נמחקים אם המשתמש לא בזוגיות. בודק ערכים (נטו חיובי, לא שלילי, אחוז עד 100). הסכום להשקעה הוא אחוז מהנטו (או מהנטו המשותף) או סכום קבוע, ולא יותר מהנטו.
    3. **`monthly.allocate_monthly`**: חוסר = (יעד − נזיל) − מה שכבר הופנה. קודם `min(חוסר, הפקדה)` לכספית (או לתחליף שלה אם היא אסורה), והשאר לפי `_mix` ו-`_split`.
    4. יוצא `MonthlyReport` (שלך, של בן/בת הזוג ומשותף), ונשמר ב-`store.add_salary_event`.
-4. **תצוגה:** `ui.monthly_report_html` ו-`salary_history_html`. אחריהם `.then(refresh)` מעדכן את "המצב שלי" (`situation.build_situation` ו-`monthly_additions`: לנזיל מתווסף מה שהופקד, ולפנסיה ולהשתלמות ההפקדות).
+4. **תצוגה:** `ui.monthly_report_html` ו-`salary_history_html`. אחריהם `.then(refresh)` מעדכן את "מצב והצעה" (`situation.build_situation` ו-`monthly_additions`: לנזיל מתווסף מה שהופקד, ולפנסיה ולהשתלמות ההפקדות).
 - הפרופיל עצמו לא משתנה מהדיווח. התוספות מוצגות בנפרד, במקור "דיווח חודשי".
 
 ### מסלול 4: התאמה מוצעת ואישור

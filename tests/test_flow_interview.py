@@ -86,7 +86,7 @@ def test_full_journey(monkeypatch):
     assert not store.load_profile(uid).missing_fields()
     assert store.load_profile(uid) == profile
 
-    # 2. המצב שלי: מהפרופיל בלבד
+    # 2. מצב והצעה: מהפרופיל בלבד
 
     # 2א. קבל הצעה: נבנית בקוד מהפרופיל
     proposal = appmod.make_proposal_handler(store, uid)()

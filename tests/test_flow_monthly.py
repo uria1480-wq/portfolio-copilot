@@ -395,10 +395,32 @@ def test_chat_update_of_savings_replaces_and_keeps_the_other_deposits(monkeypatc
     assert shortfall_after(store, uid, run) == "₪43,500"
 
 
-def test_proposal_says_it_uses_interview_state():
+def test_proposal_says_it_uses_the_form_and_the_reports():
     store, uid = new_store()
     store.save_profile(uid, complete_profile())
-    assert "לפי המצב שהוזן בראיון" in appmod.make_proposal_handler(store, uid)()
+    assert "לפי הטופס והדיווחים החודשיים" in appmod.make_proposal_handler(store, uid)()
+
+
+def test_proposal_counts_reports_since_the_form_was_saved():
+    from portfolio_copilot.agent_tools import run_tool
+    store, uid, run = family_after_two_reports()
+
+    def shortfalls():
+        """החוסר בקרן בכל מקום שמציג אותו: תמונת המצב, ההצעה, ההצעה המותאמת והסוכן."""
+        agent_says = run_tool("get_proposal", {}, store, uid, store.load_profile(uid))["safety"]["shortfall"]
+        view = appmod._adjustment_view(store, uid, None)
+        return {appmod.current_safety(store, uid).shortfall, view.base.safety.shortfall, agent_says}
+
+    assert shortfalls() == {43500} and "₪43,500" in appmod.make_proposal_handler(store, uid)()
+    save_form(store, uid)  # הדיווחים נכנסים לפרופיל, ולא נספרים שוב
+    assert shortfalls() == {43500} and "₪43,500" in appmod.make_proposal_handler(store, uid)()
+
+
+def test_planned_month_does_not_change_the_proposal():
+    store, uid, run = family_after_two_reports()
+    before = appmod.make_proposal_handler(store, uid)()
+    run(13000, 1000, 0, "סכום קבוע בשקלים", 1500, period=month_choices()[-1])
+    assert appmod.make_proposal_handler(store, uid)() == before
 
 
 def test_report_button_refreshes_dashboard():

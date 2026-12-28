@@ -165,7 +165,7 @@ def test_financial_values_are_validated_in_code():
         "monthly_net_income": "14,500", "liquid_savings": 0, "employment_status": "עצמאי/ת",
         "monthly_expenses": -100, "pension_balance": "הרבה", "other_assets": True, "study_fund_balance": float("nan"),
     })
-    assert accepted == {"monthly_net_income": 14500.0, "liquid_savings": 0.0, "employment_status": "עצמאי/ת"}
+    assert accepted == {"monthly_net_income": 14500.0, "liquid_savings": 0.0, "employment_status": ["עצמאי/ת"]}
     assert set(rejected) == {"monthly_expenses", "pension_balance", "other_assets", "study_fund_balance"}
     assert p.monthly_expenses is None and p.pension_balance is None
     _, _, rejected = apply_profile_update(InvestorProfile(), {"employment_status": "אסטרונאוט"})
@@ -225,13 +225,34 @@ def test_value_together_with_unknown_or_none_is_rejected():
 
 # ---------- מצב משפחתי והכנסת בן/בת זוג ----------
 def test_married_without_spouse_income_is_missing():
-    for status in ("נשוי", "ידוע בציבור"):
-        p, accepted, rejected = apply_profile_update(InvestorProfile(age=40), {"marital_status": status})
-        assert accepted == {"marital_status": status} and rejected == {}
-        assert p.is_partnered()
-        assert p.missing_fields()[0] == "spouse_monthly_net_income"
-        p, _, _ = apply_profile_update(p, {"spouse_monthly_net_income": 12000})
-        assert p.spouse_monthly_net_income == 12000 and "spouse_monthly_net_income" not in p.missing_fields()
+    p, accepted, rejected = apply_profile_update(InvestorProfile(age=40), {"marital_status": "נשוי"})
+    assert accepted == {"marital_status": "נשוי"} and rejected == {}
+    assert p.is_partnered()
+    assert p.missing_fields()[:2] == ["children_count", "spouse_monthly_net_income"]
+    p, _, _ = apply_profile_update(p, {"spouse_monthly_net_income": 12000})
+    assert p.spouse_monthly_net_income == 12000 and "spouse_monthly_net_income" not in p.missing_fields()
+
+
+def test_common_law_is_no_longer_an_option():
+    p, _, rejected = apply_profile_update(InvestorProfile(), {"marital_status": "ידוע בציבור"})
+    assert list(rejected) == ["marital_status"] and p.marital_status is None
+
+
+def test_children_through_the_chat_tool():
+    married = InvestorProfile(marital_status="נשוי")
+    p, accepted, _ = apply_profile_update(married, {"children_count": 2})
+    assert p.children_count == 2 and accepted == {"children_count": 2}
+    p, _, _ = apply_profile_update(married, {"none_fields": ["children_count"]})
+    assert p.children_count == 0 and "children_count" not in p.missing_fields()
+    _, _, rejected = apply_profile_update(married, {"unknown_fields": ["children_count"]})
+    assert "children_count" in rejected
+
+
+def test_single_keeps_no_children_count():
+    p, accepted, rejected = apply_profile_update(InvestorProfile(marital_status="רווק"), {"children_count": 1})
+    assert p.children_count is None and accepted == {} and "add_life_note" in rejected["children_count"]
+    p, _, rejected = apply_profile_update(InvestorProfile(marital_status="גרוש", children_count=2), {"marital_status": "רווק"})
+    assert p.children_count is None and rejected == {}
 
 
 def test_single_does_not_need_spouse_income():
@@ -239,7 +260,7 @@ def test_single_does_not_need_spouse_income():
         p, _, _ = apply_profile_update(InvestorProfile(age=40), {"marital_status": status})
         assert not p.is_partnered()
         assert "spouse_monthly_net_income" not in p.missing_fields()
-        assert p.missing_fields()[0] == "employment_status"
+        assert p.missing_fields()[0] == ("employment_status" if status == "רווק" else "children_count")
     assert "spouse_monthly_net_income" not in InvestorProfile().missing_fields()  # עוד לא ידוע המצב
 
 
@@ -261,7 +282,8 @@ def test_spouse_not_working_records_zero():
 def test_tool_spec_has_marital_fields_and_no_none_examples():
     fn = next(t for t in tool_specs() if t["function"]["name"] == "update_profile")["function"]
     props = fn["parameters"]["properties"]
-    assert props["marital_status"]["enum"] == ["רווק", "נשוי", "ידוע בציבור", "גרוש", "אלמן"]
+    assert props["marital_status"]["enum"] == ["רווק", "נשוי", "גרוש", "אלמן"]
+    assert props["children_count"]["type"] == "integer"
     assert "spouse_monthly_net_income" in props
     assert "spouse_monthly_net_income" in props["none_fields"]["items"]["enum"]
     texts = [fn["description"], *(str(v.get("description", "")) for v in props.values())]
@@ -359,7 +381,8 @@ def test_multi_turn_interview_until_complete(monkeypatch):
     s, uid = concentrated_store()
     turns = [
         ("אני בן 30", {"age": 30}, "marital_status"),
-        ("נשוי", {"marital_status": "נשוי"}, "spouse_monthly_net_income"),
+        ("נשוי", {"marital_status": "נשוי"}, "children_count"),
+        ("יש לנו שני ילדים", {"children_count": 2}, "spouse_monthly_net_income"),
         ("אשתי מרוויחה 11 אלף נטו", {"spouse_monthly_net_income": 11000}, "employment_status"),
         ("שכיר", {"employment_status": "שכיר/ה"}, "monthly_net_income"),
         ("14,500 נטו", {"monthly_net_income": 14500}, "monthly_expenses"),

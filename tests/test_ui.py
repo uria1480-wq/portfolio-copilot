@@ -29,9 +29,9 @@ def test_supported_filters_unknown_params():
     assert supported(f, a=1, c=2) == {"a": 1}
 
 
-def test_hero_describes_current_flow_without_documents():
+def test_hero_says_it_is_not_licensed_advice():
     out = hero_html()
-    assert "ראיון, תמונת מצב, הצעה וניהול חודשי" in out and "מסמכים" not in out
+    assert "Portfolio Copilot" in out and "לא ייעוץ השקעות" in out
 
 
 def test_money_is_formatted_in_one_place():
@@ -44,3 +44,16 @@ def test_money_is_formatted_in_one_place():
     for module in (proposal, restrictions, monthly, situation, ui):
         assert 'f"₪{' not in inspect.getsource(module) and not hasattr(module, "_money")
 
+
+def test_cushion_bar_shows_given_amounts_and_hides_when_unknown():
+    from portfolio_copilot.proposal import SafetySection
+    from portfolio_copilot.ui import cushion_html
+    html = cushion_html(SafetySection(emergency_target_amount=64500, shortfall=43400))
+    assert "₪21,100 מתוך ₪64,500" in html and "חסר ₪43,400" in html and "width:32.7%" in html
+    assert "הקרן מלאה" in cushion_html(SafetySection(emergency_target_amount=64500, shortfall=0))
+    assert cushion_html(None) == cushion_html(SafetySection(emergency_target_amount=64500)) == ""
+
+
+def test_month_label():
+    from portfolio_copilot.ui import month_label
+    assert month_label("2026-12") == "דצמבר 2026" and month_label("2026-01") == "ינואר 2026"

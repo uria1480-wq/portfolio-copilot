@@ -7,21 +7,30 @@ import gradio as gr
 
 from portfolio_copilot.adjustments import (adjustment_view, adjustments_enabled, approve, approved_adjustments,
                                            propose_adjustment, reject)
-from portfolio_copilot.agent import chat_step, read_payslip, suggest_proposal_adjustments
-from portfolio_copilot.db import ALL_HISTORY, Store
-from portfolio_copilot.monthly import default_savings_percent, emergency_deposited, monthly_report
+from portfolio_copilot.agent import chat_step, read_intake_text, read_payslip, suggest_proposal_adjustments
+from portfolio_copilot.db import Store
+from portfolio_copilot.intake import (FORM_FIELDS, GOAL_CHOICES, MAX_FREE_TEXT, apply_details, apply_form,
+                                      details_warnings, form_values, texts_for_llm)
+from portfolio_copilot.monthly import (can_report, default_savings_percent, emergency_deposited, is_planned,
+                                       is_too_old, month_choices, monthly_report)
 from portfolio_copilot.proposal import build_proposal
-from portfolio_copilot.schemas import InvestorProfile
-from portfolio_copilot.situation import load_situation
-from portfolio_copilot.ui import (CSS, adjustments_html, banner_html, hero_html, intake_progress_html, payslip_status_html,
-                                  monthly_report_html, profile_html, proposal_html, salary_history_html,
-                                  situation_html, stages_html, supported)
+from portfolio_copilot.schemas import (CHILDREN_STATUSES, EMPLOYMENT_OPTIONS, MARITAL_OPTIONS, MAX_LIFE_STAGE_TEXT, 
+                                       PARTNERED_STATUSES, UNKNOWN_ALLOWED, InvestorProfile, current_month)
+from portfolio_copilot.situation import load_situation, with_reports
+from portfolio_copilot.ui import (CSS, PROFILE_FIELD_LABELS, adjustments_html, banner_html, details_html,
+                                  form_errors_html, hero_html, intake_progress_html, month_label,
+                                  monthly_report_html, payslip_status_html, profile_html, proposal_html, salary_history_html,
+                                  situation_html, supported)
 
 USER_NAME = "demo"  # בהמשך אפשר להחליף בהתחברות אמיתית; כל הקוד כבר עובד לפי user_id
 # --share: הסיסמה (וגם שם המשתמש, אם הוגדר) נקראים מ-.env ולא כתובים בקוד
 SHARE_PASSWORD_ENV = "SHARE_PASSWORD"
 SHARE_USERNAME_ENV = "SHARE_USERNAME"
 DEFAULT_SHARE_USERNAME = "family"
+# לחיצה על תיבה שכתוב בה 0 מסמנת אותו, כדי שההקלדה תחליף אותו. מספר אחר לא מסומן
+REPLACE_ZERO_JS = """() => document.addEventListener("focusin", (e) => {
+    if (e.target.matches("input") && e.target.value === "0") setTimeout(() => e.target.select(), 0);
+})"""
 NOCHANGE = getattr(gr, "skip", gr.update)
 SUGGESTIONS = [
     "מה ההצעה שלי ולמה?",
@@ -29,23 +38,9 @@ SUGGESTIONS = [
     "איך כדאי לחלק השקעה של 2,000 ₪ החודש?",
     "איזה מסלול מתאים לי בפנסיה ובהשתלמות?",
 ]
-INTAKE_GREETING = ("שלום! אני Portfolio Copilot. כמה שאלות קצרות, אחת בכל פעם, כדי שהתוכנית תתאים לך. "
-                   "אפשר לתקן כל פרט בהמשך השיחה. נתחיל: מה הגיל שלך?")
-INTAKE_DONE_GREETING = "הפרופיל שלך כבר מלא. אפשר לעדכן כאן כל פרט, או לעבור לשלב הבא."
 
 
-# ---------- מצב ושלבים ----------
-def stage_flags(store: Store, user_id: int) -> dict:
-    """היכרות ו"המצב שלי" בוצעו כשהפרופיל מלא, ואז נפתח הניהול החודשי. הוא בוצע אחרי דיווח חודשי ראשון."""
-    profile_complete = not store.load_profile(user_id).missing_fields()
-    return {
-        "intake": profile_complete,
-        "picture": profile_complete,
-        "monthly": profile_complete and bool(store.list_salary_events(user_id)),
-    }
-
-
-# ---------- שיחה עם הסוכן (משותף לשלב 1 ולטאב הצד) ----------
+# ---------- שיחה עם הסוכן ----------
 def chat_turn(store: Store, user_id: int, user_input: str, chat_history, profile_state):
     """תור אחד מול הסוכן. הפרופיל מתעדכן רק דרך הכלים שהסוכן מפעיל, ונשמר בסוף התור."""
     chat_history = list(chat_history or [])
@@ -62,40 +57,128 @@ def chat_turn(store: Store, user_id: int, user_input: str, chat_history, profile
     return chat_history, updated_profile
 
 
-# ---------- שלב 1: שיחת היכרות ----------
-def intake_opening(profile: InvestorProfile) -> list[dict]:
-    """ההודעה הראשונה בשיחה. נכתבת בקוד, בלי קריאה למודל."""
-    text = INTAKE_DONE_GREETING if not profile.missing_fields() else INTAKE_GREETING
-    return [{"role": "assistant", "content": text}]
+# ---------- שלב 1: טופס היכרות (intake.py): הקוד שומר את התיבות, ה-LLM קורא רק את הטקסט החופשי ----------
+FORM_SAVED_MSG = "✅ הטופס נשמר. אפשר לעבור ל\"המצב שלי\"."
+READING_MSG = "✅ הטופס נשמר. עכשיו קורא את מה שכתבת במילים שלך..."
+DETAILS_FAILED_MSG = ("❌ הטופס נשמר, אבל לא הצלחתי לנתח את מה שכתבת במילים. הטקסט עדיין בתיבות, "
+                      "ואפשר ללחוץ שוב על \"שמור והמשך\".")
+DETAILS_EMPTY_MSG = "✅ הטופס נשמר. אין במה שכתבת פרטים שצריך להוסיף לפרופיל."
+DETAILS_APPROVED_MSG = "✅ הפרטים נוספו לפרופיל."
+DETAILS_REJECTED_MSG = "הפרטים מהטקסט לא נשמרו. הטופס עצמו שמור, ואפשר לנסח את הטקסט מחדש."
 
 
 def intake_panel_html(profile: InvestorProfile) -> str:
     return intake_progress_html(profile) + profile_html(profile)
 
 
-def make_intake_chat_handler(store: Store, user_id: int):
-    """שלב 1 לפי תרחיש 2: הסוכן שואל שאלה אחת בכל פעם ושומר את הפרופיל דרך הכלים, עד שהוא מלא."""
-    def send(user_input, chat_history, profile_state):
-        if not user_input or not user_input.strip():
-            profile = profile_state if profile_state is not None else store.load_profile(user_id)
-            return ("", chat_history, profile, intake_panel_html(profile), profile_html(profile),
-                    stages_html(stage_flags(store, user_id)))
-        history, profile = chat_turn(store, user_id, user_input, chat_history, profile_state)
-        return ("", history, profile, intake_panel_html(profile), profile_html(profile),
-                stages_html(stage_flags(store, user_id)))
+def _profile_views(profile: InvestorProfile) -> tuple:
+    """מה שמתעדכן במסך אחרי כל שינוי בפרופיל: (פרופיל, כרטיס ההיכרות, כרטיס הפרופיל)."""
+    return profile, intake_panel_html(profile), profile_html(profile)
 
-    return send
+
+def next_tab(status_html: str, pending):
+    """אחרי שמירה תקינה שאין אחריה מה לקרוא או לאשר: מעבר ל"המצב שלי". אחרת נשארים בטופס, מול ההודעה."""
+    saved = status_html in (banner_html(FORM_SAVED_MSG), banner_html(DETAILS_APPROVED_MSG))
+    return gr.Tabs(selected="picture") if saved and pending is None else NOCHANGE()
+
+
+def make_form_handler(store: Store, user_id: int):
+    """"שמור והמשך": ערכי הטופס (לפי סדר FORM_FIELDS) ותיבת ההערות -> apply_form. בלי LLM, ולכן מיידי.
+    מחזיר (הודעה, הטקסטים שממתינים לחילוץ (מילון, ריק = אין), *תצוגות הפרופיל)."""
+    def save(*args):
+        *values, free_text = args
+        values = dict(zip(FORM_FIELDS, values))
+        current = store.load_profile(user_id)
+        profile, errors = apply_form(current, values)
+        if errors:
+            return form_errors_html(errors), {}, *_profile_views(current)
+        store.save_profile(user_id, profile)
+        store.mark_reports_in_profile(user_id)  # הסכומים בטופס הם של היום, ולכן הדיווחים עד עכשיו כלולים בהם
+        texts = texts_for_llm(values, free_text)
+        return banner_html(READING_MSG if texts else FORM_SAVED_MSG), texts, *_profile_views(profile)
+
+    return save
+
+
+def make_details_handler(store: Store, user_id: int):
+    """אחרי השמירה: אם נכתב משהו במילים, קריאה אחת לכל השדות יחד ל-LLM (agent.read_intake_text). שום דבר לא נשמר עדיין.
+    מחזיר (הודעה, "כך הבנתי", הפרטים שממתינים לאישור או None, האם להציג את כפתורי האישור)."""
+    def read(texts):
+        if not texts:
+            return NOCHANGE(), "", None, gr.update(visible=False)
+        profile = store.load_profile(user_id)
+        details = read_intake_text(texts, profile)
+        if details is None:
+            return banner_html(DETAILS_FAILED_MSG), "", None, gr.update(visible=False)
+        shown = details_html(details, details_warnings(profile, details))
+        if details.is_empty() or apply_details(profile, details) == profile:  # אין מה לאשר
+            return banner_html(DETAILS_EMPTY_MSG), shown, None, gr.update(visible=False)
+        return banner_html(FORM_SAVED_MSG), shown, details, gr.update(visible=True)
+
+    return read
+
+
+def make_details_decision_handler(store: Store, user_id: int, approved: bool):
+    """"נכון, הוסף לפרופיל" (approved=True) או "לא נכון". רק באישור הפרטים נכנסים לפרופיל.
+    מחזיר (הודעה, "כך הבנתי", ממתין, כפתורים, המצב התעסוקתי בטופס, *תצוגות הפרופיל)."""
+    def decide(pending):
+        profile = store.load_profile(user_id)
+        if pending is not None and approved:
+            profile = apply_details(profile, pending)
+            store.save_profile(user_id, profile)
+        message = DETAILS_APPROVED_MSG if approved else DETAILS_REJECTED_MSG
+        return (banner_html(message), "", None, gr.update(visible=False), form_values(profile)["employment_status"],
+                *_profile_views(profile))
+
+    return decide
+
+
+def current_profile(store: Store, user_id: int) -> InvestorProfile:
+    """הפרופיל כפי שהטופס מציג אותו: עם הסכומים של היום, כולל מה שהופקד בדיווחים מאז השמירה האחרונה."""
+    return with_reports(store.load_profile(user_id), store.list_new_reports(user_id))
+
+
+BALANCE_BOXES = ("liquid_savings", "pension_balance", "study_fund_balance")
+
+
+def make_form_refresh_handler(store: Store, user_id: int, names=FORM_FIELDS):
+    """ערכי הטופס העדכניים. כל השדות בטעינת הדף, ורק הסכומים (BALANCE_BOXES) אחרי דיווח חודשי."""
+    def refresh():
+        values = form_values(current_profile(store, user_id))
+        updates = [gr.update(value=_box_value(values[f])) for f in names]
+        return updates
+
+    return refresh
+
+
+def make_form_sync_handler(store: Store, user_id: int):
+    """אחרי תור בשיחה: שדות שהסוכן שינה בפרופיל מתעדכנים גם בטופס, כדי ששמירה חוזרת שלו לא תמחק את התיקון.
+    שדות שלא השתנו נשארים כמו שהם, גם אם המשתמש באמצע מילוי. before: הפרופיל לפני התור."""
+    def sync(before):
+        old, new = form_values(before), form_values(store.load_profile(user_id))
+        return [gr.update(value=_box_value(new[f])) if new[f] != old[f] else gr.update() for f in FORM_FIELDS]
+
+    return sync
 
 
 # ---------- שלב 2: המצב שלי ----------
 def current_situation(store: Store, user_id: int) -> dict:
-    """תמונת המצב: הפרופיל ועוד כל הדיווחים החודשיים. ההיסטוריה נקראת כאן ומועברת ל-situation.py."""
-    return load_situation(store, user_id, store.list_salary_events(user_id, limit=ALL_HISTORY))
+    """תמונת המצב: הפרופיל ועוד הדיווחים שעדיין לא כלולים בו. ההיסטוריה נקראת כאן ומועברת ל-situation.py."""
+    return load_situation(store, user_id, store.list_new_reports(user_id))
+
+
+def current_safety(store: Store, user_id: int):
+    """מצב קרן החירום היום, כולל הדיווחים וההתאמה שאושרה (אם יש). None כשחסרים נתונים."""
+    profile = current_profile(store, user_id)
+    view = adjustment_view(build_proposal(profile), profile, None, approved_adjustments(store, user_id))
+    return (view.adjusted or view.base).safety
 
 
 def make_refresh_handler(store: Store, user_id: int):
+    """מה שמשתנה אחרי שמירה, שיחה או דיווח: (תמונת המצב, היסטוריית הדיווחים)."""
     def refresh():
-        return situation_html(current_situation(store, user_id)), stages_html(stage_flags(store, user_id))
+        return (situation_html(current_situation(store, user_id), safety=current_safety(store, user_id)),
+                salary_history_html(store.list_salary_events(user_id, HISTORY_ROWS)))
 
     return refresh
 
@@ -132,6 +215,15 @@ def make_adjustments_handler(store: Store, user_id: int):
     return suggest
 
 
+def make_adjustment_buttons_handler(store: Store, user_id: int):
+    """אילו כפתורים להציג מתחת להצעה: "אשר" רק להתאמה שממתינה, "השאר בסיסית" גם כדי לבטל התאמה שאושרה."""
+    def buttons(pending):
+        active = pending is not None or approved_adjustments(store, user_id) is not None
+        return gr.update(visible=active), gr.update(visible=pending is not None)
+
+    return buttons
+
+
 def make_approve_handler(store: Store, user_id: int):
     """כפתור "אשר": רק כאן התאמה נכנסת לתוקף. נשמרת ב-Store עם הסיבות. הפרופיל לא משתנה."""
     def approve_pending(pending):
@@ -154,6 +246,7 @@ def make_reject_handler(store: Store, user_id: int):
 
 # ---------- ניהול חודשי ----------
 PERCENT_MODE, FIXED_MODE = "אחוז מהנטו", "סכום קבוע בשקלים"
+HISTORY_ROWS = 24  # שנה קדימה ועוד שנה אחורה
 AMOUNT_MODES = {PERCENT_MODE: "percent", FIXED_MODE: "fixed"}
 AMOUNT_LABEL = "אחוז מהנטו שלך (או מהנטו המשותף, אם הוזן נטו בן/בת הזוג), או סכום בשקלים"
 PARTNER_COMPONENTS = 4  # נטו, פנסיה, השתלמות ותלוש של בן/בת הזוג
@@ -172,70 +265,165 @@ def make_monthly_defaults_handler(store: Store, user_id: int):
     return defaults
 
 
+MONTHLY_EMPTY = '<div class="pc-big"><p>אחרי החישוב יופיע כאן מה לעשות עם הכסף של החודש.</p></div>'
+REPLACED_MSG = "✅ הדיווח לחודש {period} עודכן במקום הקודם."
+
+
+def month_options() -> list[tuple[str, str]]:
+    """בחירת חודש הדיווח: שם החודש לתצוגה, "YYYY-MM" כערך."""
+    return [(month_label(m), m) for m in month_choices()]
+
+
 def make_monthly_handler(store: Store, user_id: int):
     """דיווח חודשי: הפרופיל השמור + מה שהוזן + מה שכבר הופנה לקרן החירום בהיסטוריה
-    -> monthly_report (קוד בלבד) -> HTML, ונשמר בהיסטוריה."""
-    def run(net, pension, study, mode_label, value, partner_net=None, partner_pension=None, partner_study=None):
+    -> monthly_report (קוד בלבד) -> HTML, ונשמר בהיסטוריה. דיווח שני על אותו חודש מחליף את הראשון,
+    ולכן הראשון לא נספר בקרן החירום."""
+    def run(net, pension, study, mode_label, value, partner_net=None, partner_pension=None, partner_study=None,
+            period=None):
+        period = period or current_month()
         try:
-            already = emergency_deposited(store.list_salary_events(user_id, limit=ALL_HISTORY))
+            before = store.list_new_reports(user_id, until=max(period, current_month()))
+            already = emergency_deposited([e for e in before if e.get("period") != period])
             report = monthly_report(store.load_profile(user_id), net, pension, study,
                                     AMOUNT_MODES.get(mode_label, ""), value,
                                     partner_net=partner_net, already_in_emergency=already,
                                     partner_pension=partner_pension, partner_study_fund=partner_study,
-                                    adjustments=approved_adjustments(store, user_id))
+                                    adjustments=approved_adjustments(store, user_id), period=period)
         except ValueError as e:
-            return salary_history_html(store.list_salary_events(user_id), prefix=f"❌ {e}")
-        store.add_salary_event(user_id, report.model_dump(mode="json"))
-        return monthly_report_html(report) + salary_history_html(store.list_salary_events(user_id))
+            return banner_html(f"❌ {e}")
+        replaced = store.add_salary_event(user_id, report.model_dump(mode="json"))
+        return (banner_html(REPLACED_MSG.format(period=month_label(period)) if replaced else "")
+                + monthly_report_html(report, None if is_planned(period) else current_safety(store, user_id)))
 
     return run
 
 
 def _read_payslip(store: Store, user_id: int, file):
-    """קורא תלוש בקוד הקיים ושומר אותו. מחזיר (המסמך שנקרא, None) או (None, הודעת שגיאה)."""
+    """קורא תלוש בקוד הקיים ושומר אותו. מחזיר (המסמך שנקרא, None) או (None, הודעת שגיאה). תלוש ישן לא נשמר."""
     try:
         doc = read_payslip(getattr(file, "name", file))
     except Exception as e:
         return None, banner_html(f"❌ {e}")
+    if is_too_old(doc.get("period")):
+        return None, banner_html(OLD_PAYSLIP_MSG.format(period=month_label(doc["period"])))
     store.save_document(user_id, doc)
     return doc, None
 
 
+PERIOD_READ_MSG = "חודש הדיווח לפי התלוש: {period}."
+OLD_PAYSLIP_MSG = "❌ זה תלוש מ{period}. העלה תלוש מ-3 החודשים האחרונים."
+PERIOD_UNKNOWN_MSG = "לא זוהה חודש בתלוש. בחר את חודש הדיווח בעצמך."
 PAYSLIP_OK = "✅ התלוש נקרא והשדות מולאו. בדוק אותם לפני החישוב."
 PARTNER_PAYSLIP_OK = "✅ התלוש של בן/בת הזוג נקרא. האחוז יחושב על הנטו המשותף."
 
 
 def make_payslip_handler(store: Store, user_id: int, success_message: str = PAYSLIP_OK):
     """העלאת תלוש (אופציונלי), שלך או של בן/בת הזוג (success_message=PARTNER_PAYSLIP_OK): נקרא, נשמר,
-    וממלא נטו, פנסיה והשתלמות. אפשר לתקן לפני החישוב. התלוש לא משנה את הפרופיל."""
+    וממלא נטו, פנסיה, השתלמות וחודש הדיווח. אפשר לתקן לפני החישוב. התלוש לא משנה את הפרופיל."""
     def upload(file):
         if not file:
-            return NOCHANGE(), NOCHANGE(), NOCHANGE(), ""
+            return NOCHANGE(), NOCHANGE(), NOCHANGE(), NOCHANGE(), ""
         doc, error = _read_payslip(store, user_id, file)
         if error:
-            return NOCHANGE(), NOCHANGE(), NOCHANGE(), error
+            return NOCHANGE(), NOCHANGE(), NOCHANGE(), NOCHANGE(), error
         s = doc["summary"]
+        known = can_report(doc.get("period"))
+        period = gr.update(value=doc["period"]) if known else NOCHANGE()
+        note = banner_html(PERIOD_READ_MSG.format(period=month_label(doc["period"])) if known else PERIOD_UNKNOWN_MSG)
         return (s.get("net_to_bank"), s.get("pension_monthly_total"), s.get("study_fund_monthly_total"),
-                payslip_status_html(success_message, doc.get("warnings")))
+                period, payslip_status_html(success_message, doc.get("warnings")) + note)
 
     return upload
 
 
-# ---------- צ'אט: כלי צדדי ----------
+# ---------- שאל את הסוכן ----------
 def make_chat_handler(store: Store, user_id: int):
+    """תור בשיחה. מחזיר (תיבה ריקה, היסטוריה, *תצוגות הפרופיל), כי הסוכן יכול לתקן פרטים בפרופיל."""
     def user_message(user_input, chat_history, profile_state):
         if not user_input or not user_input.strip():
-            return "", chat_history, profile_state, profile_html(profile_state)
+            profile = profile_state if profile_state is not None else store.load_profile(user_id)
+            return "", chat_history, *_profile_views(profile)
         chat_history, updated_profile = chat_turn(store, user_id, user_input, chat_history, profile_state)
-        return "", chat_history, updated_profile, profile_html(updated_profile)
+        return "", chat_history, *_profile_views(updated_profile)
 
     return user_message
+
+
+# ---------- טופס ההיכרות: הרכיבים ----------
+RISK_CHOICES = [("שמרני: חשוב לי בעיקר לא להפסיד", "שמרני"),
+                ("מאוזן: מוכן/ה לירידות מתונות בשביל צמיחה", "מאוזן"),
+                ("אגרסיבי: מוכן/ה לירידות חדות בשביל תשואה גבוהה לאורך זמן", "אגרסיבי")]
+FREE_TEXT_PLACEHOLDER = ("למשל: משרת סטודנט ב-4,500 ₪ קבוע, ועסק קטן לתיקון מחשבים שמכניס בערך 1,500 ₪ ומשתנה. "
+                         "מתחתנים בעוד שנה.")
+
+
+def _box_value(value):
+    """מספר לתצוגה בתיבה: 4500.0 -> "4,500". ערך שאינו מספר מוחזר כמו שהוא."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return value
+    return f"{int(value):,}" if value == int(value) else f"{value:,}"
+
+
+def build_intake_form(profile: InvestorProfile) -> dict:
+    """בונה את תיבות הטופס, מלאות במה שכבר שמור. מחזיר {שם שדה: רכיב}. ההצגה בלבד: הבדיקה ב-intake.py."""
+    v = form_values(profile)
+    fields = {}
+
+    def number(name, label, **kwargs):
+        # תיבת טקסט ולא gr.Number: gr.Number מציג תיבה ריקה כ-0, ואז "לא מילאתי" נשמר כ"אין לי".
+        # ההמרה למספר והבדיקה שלו ב-schemas.py, כמו לכל ערך אחר
+        fields[name] = gr.Textbox(label=label, value=_box_value(v[name]), max_lines=1, **kwargs)
+
+    with gr.Column(elem_classes="pc-panel"):
+        gr.HTML('<h3 class="pc-form-title">עליך</h3>')
+        with gr.Row():
+            number("age", "גיל")
+            fields["marital_status"] = gr.Radio(list(MARITAL_OPTIONS), label="מצב משפחתי", scale=2,
+                                                value=v["marital_status"])
+            number("children_count", "מספר ילדים", info="0 אם אין", visible=profile.asks_children())
+        fields["life_stage_text"] = gr.Textbox(
+            label="באיזה שלב בחיים אתם נמצאים?", value=v["life_stage_text"], lines=2, max_length=MAX_LIFE_STAGE_TEXT,
+            placeholder="למשל: סטודנט, או: הורים לשניים, ואני חוזרת ללימודים אחרי עשר שנות עבודה", rtl=True)
+        fields["employment_status"] = gr.CheckboxGroup(
+            list(EMPLOYMENT_OPTIONS), label="מצב תעסוקתי", info="אפשר לסמן כמה שמתאימים",
+            value=v["employment_status"])
+    with gr.Column(elem_classes="pc-panel"):
+        gr.HTML('<h3 class="pc-form-title">כסף בחודש (₪)</h3>')
+        with gr.Row():
+            number("monthly_net_income", "הכנסה נטו שלך, מכל המקורות יחד")
+            number("spouse_monthly_net_income", "הכנסה נטו של בן/בת הזוג", visible=profile.is_partnered())
+            number("monthly_expenses", "הוצאות")
+        with gr.Row():
+            number("monthly_debt_payments", "החזרי הלוואות ומשכנתא")
+            number("monthly_deposit", "כמה אפשר להשקיע כל חודש")
+    with gr.Column(elem_classes="pc-panel"):
+        gr.HTML('<h3 class="pc-form-title">מה יש היום (₪)</h3>'
+                '<div class="pc-empty">כולל מה שכבר הפקדת. מה שנשמר כאן מחליף את הסכומים הקודמים.</div>')
+        with gr.Row():
+            number("liquid_savings", "כסף נזיל וחסכונות בבנק")
+            number("pension_balance", "קרן פנסיה")
+        with gr.Row():
+            number("study_fund_balance", "קרן השתלמות")
+            number("other_assets", 'נכסים אחרים (נדל"ן, רכב ועוד)')
+        fields["unknown_fields"] = gr.Dropdown(
+            [(PROFILE_FIELD_LABELS[f], f) for f in UNKNOWN_ALLOWED], multiselect=True, value=v["unknown_fields"],
+            label="מה אני לא יודע/ת", info="אין לך? כתוב 0 בתיבה. לא יודע/ת כמה? השאר ריק ובחר כאן.")
+    with gr.Column(elem_classes="pc-panel"):
+        gr.HTML('<h3 class="pc-form-title">לאן רוצים להגיע</h3>')
+        with gr.Row():
+            fields["investment_goal"] = gr.Dropdown(
+                list(GOAL_CHOICES), label="יעד", info="אפשר לבחור, או לכתוב במילים שלך (גם כמה יעדים)",
+                allow_custom_value=True, value=v["investment_goal"])
+            number("investment_horizon_years", "בעוד כמה שנים תצטרך את הכסף")
+        fields["recommended_risk_level"] = gr.Radio(RISK_CHOICES, label="רמת סיכון", elem_classes="pc-stack",
+                                                    value=v["recommended_risk_level"])
+    return fields
 
 
 # ---------- בניית הממשק ----------
 def build_demo(store: Store, user_id: int):
     """בונה את הממשק. מחזיר (demo, launch_kwargs)."""
-    theme = gr.themes.Soft(primary_hue="indigo", neutral_hue="slate",
+    theme = gr.themes.Soft(primary_hue="emerald", neutral_hue="stone",
                            font=[gr.themes.GoogleFont("Heebo"), "Segoe UI", "Arial", "sans-serif"])
     style = {"theme": theme, "css": CSS}
     if "css" in inspect.signature(gr.Blocks.launch).parameters:
@@ -246,83 +434,85 @@ def build_demo(store: Store, user_id: int):
     initial_profile = store.load_profile(user_id)
 
     with gr.Blocks(title="Portfolio Copilot", **supported(gr.Blocks, **blocks_kwargs)) as demo:
-        gr.HTML(f"<style>{CSS}</style>" + hero_html())
-        stages_display = gr.HTML(stages_html(stage_flags(store, user_id)))
+        gr.HTML(f"<style>{CSS}</style>" + hero_html(), elem_classes="pc-top")
         profile_state = gr.State(initial_profile)
 
-        with gr.Tabs() as tabs:
-            # --- 1. היכרות ---
-            with gr.Tab("1. היכרות", id="intake"):
-                gr.HTML('<div class="pc-card"><div class="pc-card-head"><h3>שיחת היכרות</h3></div><div class="pc-empty">'
-                        'הסוכן ישאל שאלה אחת בכל פעם עד שהפרופיל מלא. כל פרט נבדק ונשמר בקוד, '
-                        'ורמת הסיכון נקבעת רק אחרי שתאשר אותה.</div></div>')
+        with gr.Tabs(elem_classes="pc-tabs") as tabs:
+            # --- היכרות ---
+            with gr.Tab("היכרות", id="intake"):
                 with gr.Row(equal_height=False):
                     with gr.Column(scale=5):
-                        intake_chatbot = gr.Chatbot(**supported(
-                            gr.Chatbot, value=intake_opening(initial_profile), label="שיחת היכרות", height=440, rtl=True))
-                        with gr.Row():
-                            intake_msg = gr.Textbox(**supported(gr.Textbox, placeholder="כתוב תשובה ולחץ Enter...", show_label=False,
-                                                                container=False, scale=6, lines=1, max_lines=4, rtl=True))
-                            intake_send = gr.Button("שליחה", variant="primary", scale=1)
-                        to_picture_btn = gr.Button("המשך לשלב הבא: המצב שלי", variant="secondary")
-                    with gr.Column(scale=3):
+                        form = build_intake_form(current_profile(store, user_id))
+                        with gr.Column(elem_classes="pc-panel"):
+                            free_text_in = gr.Textbox(**supported(
+                                gr.Textbox, label="יש עוד משהו שהתיבות לא תפסו? ספר במילים שלך (לא חובה)", lines=4,
+                                max_lines=8, max_length=MAX_FREE_TEXT, placeholder=FREE_TEXT_PLACEHOLDER, rtl=True))
+                    with gr.Column(scale=3, elem_classes="pc-side"):
+                        form_save_btn = gr.Button("שמור והמשך", variant="primary")
+                        form_status = gr.HTML("")
+                        details_display = gr.HTML("")
+                        pending_texts, pending_details = gr.State({}), gr.State(None)
+                        with gr.Row(visible=False) as details_buttons:
+                            details_ok_btn = gr.Button("נכון, הוסף לפרופיל", variant="primary")
+                            details_no_btn = gr.Button("לא נכון, אל תוסיף", variant="secondary")
                         intake_panel = gr.HTML(intake_panel_html(initial_profile))
 
-            # --- 2. המצב שלי ---
-            with gr.Tab("2. המצב שלי", id="picture"):
-                gr.HTML('<div class="pc-card"><div class="pc-card-head"><h3>כל המידע במקום אחד</h3></div><div class="pc-empty">'
-                        'הנתונים מגיעים משיחת ההיכרות.</div></div>')
-                picture_display = gr.HTML(situation_html(current_situation(store, user_id)))
-                with gr.Row():
-                    refresh_btn = gr.Button("רענן תמונת מצב", variant="secondary")
-                    to_monthly_btn = gr.Button("המשך לניהול חודשי", variant="primary")
+            # --- המצב שלי ---
+            refresh = make_refresh_handler(store, user_id)
+            picture_now, history_now = refresh()
+            with gr.Tab("המצב שלי", id="picture") as picture_tab:
+                picture_display = gr.HTML(picture_now)
                 proposal_btn = gr.Button("קבל הצעה", variant="primary")
                 proposal_display = gr.HTML("")
                 # התאמות מוצעות: מוצגות לצד ההצעה הבסיסית, ונכנסות לתוקף רק באישור. הדגל כבוי: לא מוצגות בכלל
                 adjustments_on = adjustments_enabled()
                 pending_adjustment = gr.State(None)
                 adjustment_display = gr.HTML("", visible=adjustments_on)
-                with gr.Row(visible=adjustments_on):
+                with gr.Row(visible=False) as adjustment_buttons:
                     approve_btn = gr.Button("אשר את ההצעה המותאמת", variant="primary")
                     reject_btn = gr.Button("השאר את ההצעה הבסיסית", variant="secondary")
 
-            # --- 3. ניהול חודשי ---
-            with gr.Tab("3. ניהול חודשי", id="monthly") as monthly_tab:
-                gr.HTML('<div class="pc-card"><div class="pc-card-head"><h3>דיווח חודשי</h3></div><div class="pc-empty">'
-                        'הזן את נתוני החודש, או העלה תלוש שימלא אותם. רמת הסיכון והתמהיל נלקחים מהפרופיל.<br>'
-                        'האחוז ההתחלתי מחושב מהראיון: ההפקדה החודשית חלקי הנטו שלך, ולנשוי/ה או בזוגיות שמסר/ה '
-                        'הכנסת בן/בת זוג, חלקי הנטו המשותף. כשמזינים החודש נטו של בן/בת הזוג, האחוז חל על הנטו המשותף.'
-                        '</div></div>')
-                payslip_in = gr.File(label="תלוש שכר PDF (לא חובה)", file_types=[".pdf"])
-                payslip_status = gr.HTML("")
-                with gr.Row():
-                    net_in = gr.Number(label="נטו החודש (₪)")
-                    pension_m_in = gr.Number(label="הפקדה לפנסיה (₪)")
-                    study_m_in = gr.Number(label="הפקדה להשתלמות (₪)")
+            # --- ניהול חודשי ---
+            with gr.Tab("ניהול חודשי", id="monthly") as monthly_tab:
                 monthly_profile = store.load_profile(user_id)
                 partner_shown = monthly_profile.is_partnered()
                 default_pct = default_savings_percent(monthly_profile)
-                partner_slip_in = gr.File(label="תלוש של בן/בת הזוג PDF (לא חובה)", file_types=[".pdf"],
-                                          visible=partner_shown)
-                with gr.Row():
-                    partner_net_in = gr.Number(label="נטו בן/בת הזוג החודש (₪, לא חובה)", visible=partner_shown)
-                    partner_pension_in = gr.Number(label="פנסיה בן/בת הזוג החודש (₪, לא חובה)", visible=partner_shown)
-                    partner_study_in = gr.Number(label="השתלמות בן/בת הזוג החודש (₪, לא חובה)", visible=partner_shown)
-                partner_status = gr.HTML("")
-                with gr.Row():
-                    amount_mode_in = gr.Radio(list(AMOUNT_MODES), value=PERCENT_MODE, label="כמה להשקיע החודש")
-                    amount_in = gr.Number(**supported(gr.Number, label=AMOUNT_LABEL, value=default_pct.value,
-                                                      info=default_pct.explanation))
-                salary_btn = gr.Button("חשב חלוקה", variant="primary")
-                salary_display = gr.HTML(salary_history_html(store.list_salary_events(user_id)))
-                to_chat_btn = gr.Button("יש לי שאלה? דבר עם הסוכן", variant="secondary")
+                with gr.Row(equal_height=False):
+                    with gr.Column(scale=5, elem_classes="pc-panel"):
+                        with gr.Row(elem_classes="pc-line"):
+                            gr.HTML('<h3 class="pc-form-title">דיווח חודשי</h3><div class="pc-empty">'
+                                    'מקלידים את נתוני החודש, או מצרפים תלוש שממלא אותם.</div>')
+                            period_in = gr.Dropdown(month_options(), value=current_month(), label="חודש הדיווח",
+                                                    elem_classes="pc-month")
+                        with gr.Row():
+                            net_in = gr.Number(label="נטו החודש (₪)")
+                            pension_m_in = gr.Number(label="הפקדה לפנסיה (₪)")
+                            study_m_in = gr.Number(label="הפקדה להשתלמות (₪)")
+                        payslip_in = gr.UploadButton("צרף תלוש שלך (PDF, לא חובה)", file_types=[".pdf"], size="sm",
+                                                     elem_classes="pc-upload")
+                        payslip_status = gr.HTML("")
+                        with gr.Row():
+                            partner_net_in = gr.Number(label="נטו בן/בת הזוג החודש (₪, לא חובה)", visible=partner_shown)
+                            partner_pension_in = gr.Number(label="פנסיה בן/בת הזוג החודש (₪, לא חובה)", visible=partner_shown)
+                            partner_study_in = gr.Number(label="השתלמות בן/בת הזוג החודש (₪, לא חובה)", visible=partner_shown)
+                        partner_slip_in = gr.UploadButton("צרף תלוש של בן/בת הזוג (PDF, לא חובה)", file_types=[".pdf"],
+                                                          size="sm", elem_classes="pc-upload", visible=partner_shown)
+                        partner_status = gr.HTML("")
+                        with gr.Row():
+                            amount_mode_in = gr.Radio(list(AMOUNT_MODES), value=PERCENT_MODE, label="כמה להשקיע החודש")
+                            amount_in = gr.Number(**supported(gr.Number, label=AMOUNT_LABEL, value=default_pct.value,
+                                                              info=default_pct.explanation))
+                        salary_btn = gr.Button("חשב חלוקה", variant="primary")
+                    with gr.Column(scale=3):
+                        salary_display = gr.HTML(MONTHLY_EMPTY)
+                history_display = gr.HTML(history_now)
 
             # --- שאל את הסוכן ---
             with gr.Tab("שאל את הסוכן", id="chat"):
                 with gr.Row(equal_height=False):
-                    with gr.Column(scale=5):
+                    with gr.Column(scale=5, elem_classes="pc-panel"):
                         chatbot = gr.Chatbot(**supported(
-                            gr.Chatbot, label="שיחה", height=480, rtl=True,
+                            gr.Chatbot, label="שיחה", show_label=False, height=480, rtl=True,
                             placeholder="<strong>שאלות על ההצעה, קרן החירום או ההשקעה החודשית</strong><br>הסוכן מכיר את הפרופיל שלך, והמספרים מחושבים בקוד."))
                         with gr.Row():
                             suggestion_buttons = [gr.Button(t, size="sm", variant="secondary", elem_classes="pc-suggest") for t in SUGGESTIONS]
@@ -331,49 +521,74 @@ def build_demo(store: Store, user_id: int):
                                                                container=False, scale=6, lines=1, max_lines=4, rtl=True))
                             send_btn = gr.Button("שליחה", variant="primary", scale=1)
                         clear_btn = gr.Button("שיחה חדשה", size="sm", variant="secondary")
-                    with gr.Column(scale=3):
+                    with gr.Column(scale=3, elem_classes="pc-side"):
                         profile_display = gr.HTML(profile_html(initial_profile))
 
         # --- חיווט ---
-        intake_chat = make_intake_chat_handler(store, user_id)
-        intake_outputs = [intake_msg, intake_chatbot, profile_state, intake_panel, profile_display, stages_display]
-        intake_send.click(fn=intake_chat, inputs=[intake_msg, intake_chatbot, profile_state], outputs=intake_outputs)
-        intake_msg.submit(fn=intake_chat, inputs=[intake_msg, intake_chatbot, profile_state], outputs=intake_outputs)
-        refresh = make_refresh_handler(store, user_id)
-        to_picture_btn.click(fn=lambda: gr.Tabs(selected="picture"), inputs=None, outputs=tabs).then(
-            fn=refresh, inputs=None, outputs=[picture_display, stages_display])
-        refresh_btn.click(fn=refresh, inputs=None, outputs=[picture_display, stages_display])
+        form_inputs = [form[f] for f in FORM_FIELDS]
+        refreshed = [picture_display, history_display]
+        profile_views = [profile_state, intake_panel, profile_display]
+        form["marital_status"].change(fn=lambda status: (gr.update(visible=status in PARTNERED_STATUSES),
+                                                         gr.update(visible=status in CHILDREN_STATUSES)),
+                                      inputs=form["marital_status"],
+                                      outputs=[form["spouse_monthly_net_income"], form["children_count"]])
+        # קודם שמירה מיידית בקוד, ורק אחריה (אם נכתב טקסט חופשי) הקריאה ל-LLM
+        form_save_btn.click(fn=make_form_handler(store, user_id), inputs=[*form_inputs, free_text_in],
+                            outputs=[form_status, pending_texts, *profile_views]).then(
+            fn=make_details_handler(store, user_id), inputs=pending_texts,
+            outputs=[form_status, details_display, pending_details, details_buttons]).then(
+            fn=refresh, inputs=None, outputs=refreshed).then(
+            fn=next_tab, inputs=[form_status, pending_details], outputs=tabs)
+        for button, approved in ((details_ok_btn, True), (details_no_btn, False)):
+            button.click(fn=make_details_decision_handler(store, user_id, approved), inputs=pending_details,
+                         outputs=[form_status, details_display, pending_details, details_buttons,
+                                  form["employment_status"], *profile_views]).then(
+                fn=refresh, inputs=None, outputs=refreshed).then(
+                fn=next_tab, inputs=[form_status, pending_details], outputs=tabs)
+        picture_tab.select(fn=refresh, inputs=None, outputs=refreshed)
         proposal_click = proposal_btn.click(fn=make_proposal_handler(store, user_id), inputs=None,
                                             outputs=proposal_display)
         if adjustments_on:
             # קודם ההצעה הבסיסית (מיד, בלי LLM), ואז ההתאמה המוצעת לצידה
-            proposal_click.then(fn=make_adjustments_handler(store, user_id), inputs=None,
-                                outputs=[adjustment_display, pending_adjustment])
-            approve_btn.click(fn=make_approve_handler(store, user_id), inputs=pending_adjustment,
-                              outputs=[adjustment_display, pending_adjustment])
-            reject_btn.click(fn=make_reject_handler(store, user_id), inputs=pending_adjustment,
-                             outputs=[adjustment_display, pending_adjustment])
+            adjustment_views = [adjustment_display, pending_adjustment]
+            for event in (
+                proposal_click.then(fn=make_adjustments_handler(store, user_id), inputs=None, outputs=adjustment_views),
+                approve_btn.click(fn=make_approve_handler(store, user_id), inputs=pending_adjustment,
+                                  outputs=adjustment_views),
+                reject_btn.click(fn=make_reject_handler(store, user_id), inputs=pending_adjustment,
+                                 outputs=adjustment_views)):
+                event.then(fn=make_adjustment_buttons_handler(store, user_id), inputs=pending_adjustment,
+                           outputs=[adjustment_buttons, approve_btn])
         monthly_defaults = make_monthly_defaults_handler(store, user_id)
         defaults_outputs = [amount_mode_in, amount_in, partner_net_in, partner_pension_in, partner_study_in,
                             partner_slip_in]
-        to_monthly_btn.click(fn=lambda: gr.Tabs(selected="monthly"), inputs=None, outputs=tabs).then(
-            fn=monthly_defaults, inputs=None, outputs=defaults_outputs)
         monthly_tab.select(fn=monthly_defaults, inputs=None, outputs=defaults_outputs)
-        to_chat_btn.click(fn=lambda: gr.Tabs(selected="chat"), inputs=None, outputs=tabs)
         salary_btn.click(fn=make_monthly_handler(store, user_id),
                          inputs=[net_in, pension_m_in, study_m_in, amount_mode_in, amount_in, partner_net_in,
-                                 partner_pension_in, partner_study_in],
+                                 partner_pension_in, partner_study_in, period_in],
                          outputs=salary_display).then(
-            fn=refresh, inputs=None, outputs=[picture_display, stages_display])
+            fn=refresh, inputs=None, outputs=refreshed).then(
+            fn=make_form_refresh_handler(store, user_id, BALANCE_BOXES), inputs=None,
+            outputs=[form[f] for f in BALANCE_BOXES])
+        # המסך נבנה פעם אחת בהפעלה, ולכן בכל טעינת דף הכול מתמלא מחדש ממה ששמור
+        demo.load(fn=make_form_refresh_handler(store, user_id), inputs=None, outputs=form_inputs)
+        demo.load(fn=None, js=REPLACE_ZERO_JS)
+        demo.load(fn=lambda: _profile_views(store.load_profile(user_id)), inputs=None, outputs=profile_views)
+        demo.load(fn=refresh, inputs=None, outputs=refreshed)
+        demo.load(fn=lambda: gr.update(choices=month_options(), value=current_month()), inputs=None, outputs=period_in)
         partner_slip_in.upload(fn=make_payslip_handler(store, user_id, PARTNER_PAYSLIP_OK), inputs=partner_slip_in,
-                               outputs=[partner_net_in, partner_pension_in, partner_study_in, partner_status])
+                               outputs=[partner_net_in, partner_pension_in, partner_study_in, period_in, partner_status])
         payslip_in.upload(fn=make_payslip_handler(store, user_id), inputs=payslip_in,
-                          outputs=[net_in, pension_m_in, study_m_in, payslip_status])
+                          outputs=[net_in, pension_m_in, study_m_in, period_in, payslip_status])
 
         chat = make_chat_handler(store, user_id)
-        chat_outputs = [msg_input, chatbot, profile_state, profile_display]
-        send_btn.click(fn=chat, inputs=[msg_input, chatbot, profile_state], outputs=chat_outputs)
-        msg_input.submit(fn=chat, inputs=[msg_input, chatbot, profile_state], outputs=chat_outputs)
+        before_turn = gr.State(initial_profile)
+        for event in (send_btn.click, msg_input.submit):
+            event(fn=lambda profile: profile, inputs=profile_state, outputs=before_turn).then(
+                fn=chat, inputs=[msg_input, chatbot, profile_state],
+                outputs=[msg_input, chatbot, *profile_views]).then(
+                fn=make_form_sync_handler(store, user_id), inputs=before_turn, outputs=form_inputs).then(
+                fn=refresh, inputs=None, outputs=refreshed)
         for button, text in zip(suggestion_buttons, SUGGESTIONS):
             button.click(fn=lambda t=text: t, inputs=None, outputs=msg_input)
         clear_btn.click(fn=lambda: [], inputs=None, outputs=chatbot)

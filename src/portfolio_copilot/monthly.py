@@ -3,6 +3,7 @@
 
 קוד טהור, בלי מודל שפה. משתמש בחוקי ההצעה (proposal.py) ובהגבלות (restrictions.py). אין מכירות.
 """
+import re
 from datetime import date
 
 from pydantic import BaseModel, Field
@@ -10,7 +11,7 @@ from pydantic import BaseModel, Field
 from portfolio_copilot.adjustments import ProposalAdjustments, plan_overrides
 from portfolio_copilot.proposal import _emergency, _emergency_reason, _mix, _needs, _required_ok, _split
 from portfolio_copilot.restrictions import ASSET_CLASSES, MONEY_MARKET, blocked_classes, emergency_asset_class
-from portfolio_copilot.schemas import InvestorProfile, format_money
+from portfolio_copilot.schemas import InvestorProfile, current_month, format_money
 
 
 class MonthlyLine(BaseModel):
@@ -47,8 +48,33 @@ def amount_from_percent_of_net(profile: InvestorProfile, percent) -> tuple[float
     return amount, f"סכום להשקעה: {pct:g}% מהנטו שלך בפרופיל ({format_money(net)}) = {format_money(amount)}."
 
 
+MONTHS_BACK, MONTHS_AHEAD = 3, 12
+
+
+def month_choices(today: date | None = None) -> list[str]:
+    """החודשים לבחירה (YYYY-MM), מהישן לחדש: משלושה חודשים אחורה ועד שנה קדימה."""
+    today = today or date.today()
+    now = today.year * 12 + today.month - 1
+    return [f"{m // 12}-{m % 12 + 1:02d}" for m in range(now - MONTHS_BACK, now + MONTHS_AHEAD + 1)]
+
+
+def can_report(period: str | None, today: date | None = None) -> bool:
+    """חודש שאפשר לדווח עליו: אחד מהחודשים שברשימה."""
+    return period in month_choices(today)
+
+
+def is_too_old(period: str | None, today: date | None = None) -> bool:
+    """חודש תקין שלפני הרשימה. הכסף שלו כבר כלול בסכומים מההיכרות, ולכן תלוש כזה לא נקלט."""
+    return bool(re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", period or "")) and period < month_choices(today)[0]
+
+
+def is_planned(period: str | None, today: date | None = None) -> bool:
+    """דיווח על חודש שעוד לא הגיע. הוא נשמר, ונכנס לסכומים רק כשהחודש מגיע (Store.list_new_reports)."""
+    return (period or "") > current_month(today)
+
+
 def emergency_deposited(history: list[dict]) -> float:
-    """סך מה שכבר הופנה לקרן החירום בדיווחים חודשיים קודמים (מההיסטוריה השמורה).
+    """סך מה שכבר הופנה לקרן החירום בדיווחים שעדיין לא כלולים בפרופיל (Store.list_new_reports).
     רשומות ישנות בלי allocation נספרות כ-0."""
     total = sum(float((e.get("allocation") or {}).get("emergency_amount") or 0) for e in history)
     return round(total, 2)
@@ -125,7 +151,7 @@ class PercentDefault(BaseModel):
 
 def default_savings_percent(profile: InvestorProfile) -> PercentDefault:
     """ברירת המחדל לאחוז ההשקעה החודשי מהראיון, עד ספרה עשרונית אחת.
-    נשוי/ידוע בציבור עם הכנסת בן/בת זוג ידועה: monthly_deposit / (monthly_net_income + spouse_monthly_net_income).
+    נשוי/ה עם הכנסת בן/בת זוג ידועה: monthly_deposit / (monthly_net_income + spouse_monthly_net_income).
     אחרת: monthly_deposit / monthly_net_income. ריק (עם הסבר) אם חסר נתון, הנטו 0 או שהתוצאה מעל 100%."""
     deposit, net = profile.monthly_deposit, profile.monthly_net_income
     combined = profile.is_partnered() and profile.spouse_monthly_net_income is not None
@@ -185,11 +211,15 @@ def monthly_report(profile: InvestorProfile, net: float, pension: float | None, 
                    amount_mode: str, amount_value: float, today: date | None = None,
                    partner_net: float | None = None, already_in_emergency: float = 0.0,
                    partner_pension: float | None = None, partner_study_fund: float | None = None,
-                   adjustments: ProposalAdjustments | None = None) -> MonthlyReport:
+                   adjustments: ProposalAdjustments | None = None, period: str | None = None) -> MonthlyReport:
     """הדיווח החודשי: כמה מושקע החודש (סכום קבוע או אחוז), ואיך הוא מתחלק (allocate_monthly).
     amount_mode הוא "fixed" (שקלים) או "percent" (25 = 25%). האחוז חל על הנטו שלך,
-    ואם הוזן נטו בן/בת הזוג, על הנטו המשותף. פנסיה והשתלמות מסוכמות לשני בני הזוג. אין מכירות."""
+    ואם הוזן נטו בן/בת הזוג, על הנטו המשותף. פנסיה והשתלמות מסוכמות לשני בני הזוג. אין מכירות.
+    period: חודש הדיווח (can_report). None: החודש הנוכחי."""
     today = today or date.today()
+    period = period or current_month(today)
+    if not can_report(period, today):
+        raise ValueError(f"אפשר לדווח מ-{MONTHS_BACK} חודשים אחורה ועד {MONTHS_AHEAD} חודשים קדימה")
     if not profile.is_partnered():
         # השדות לא מוצגים למי שלא נשוי/בזוגיות, אז ערכים שנשארו בהם לא נספרים
         partner_net = partner_pension = partner_study_fund = None
@@ -221,7 +251,7 @@ def monthly_report(profile: InvestorProfile, net: float, pension: float | None, 
     p_study = round(partner_study_fund, 2) if partner_study_fund is not None else None
     total_pension = round(own_pension + (p_pension or 0), 2)
     total_study = round(own_study + (p_study or 0), 2)
-    return MonthlyReport(period=today.strftime("%Y-%m"), net=round(net, 2), pension_contributions=own_pension,
+    return MonthlyReport(period=period, net=round(net, 2), pension_contributions=own_pension,
                          study_fund_contributions=own_study,
                          partner_net=round(partner_net, 2) if combined else None,
                          partner_pension=p_pension, partner_study_fund=p_study,
@@ -236,6 +266,7 @@ def history_row(event: dict) -> dict:
     allocation = event.get("allocation") or {}
     return {
         "period": event.get("period") or "",
+        "planned": is_planned(event.get("period")),
         "household_net": event.get("household_net", event.get("net")),
         "total_pension": event.get("total_pension", event.get("pension_contributions")),
         "total_study_fund": event.get("total_study_fund", event.get("study_fund_contributions")),

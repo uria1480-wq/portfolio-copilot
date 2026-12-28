@@ -1,5 +1,6 @@
 """זרימת הניהול החודשי: דיווח, תלוש ואזהרות, ברירות מחדל, קרן חירום מצטברת, זוגות, היסטוריה ודשבורד."""
 import os
+from datetime import date
 
 import pytest
 
@@ -10,7 +11,13 @@ os.environ.setdefault("OPENAI_BASE_URL", "http://localhost")
 from test_flow_interview import complete_profile, new_store
 
 from portfolio_copilot import app as appmod
+from portfolio_copilot.monthly import month_choices
 from portfolio_copilot.schemas import InvestorProfile
+from portfolio_copilot.ui import month_label
+
+_NOW = date.today().year * 12 + date.today().month - 1
+MONTHS = [f"{m // 12}-{m % 12 + 1:02d}" for m in range(_NOW - 11, _NOW + 1)]  # מהישן לחדש. האחרון הוא החודש הנוכחי
+NEXT, AFTER_NEXT = month_choices()[-12:-10]  # שני החודשים הבאים
 
 
 # ---------- דיווח חודשי ----------
@@ -18,7 +25,7 @@ def test_monthly_report_uses_profile_and_records_history():
     store, uid = new_store()
     store.save_profile(uid, complete_profile(liquid_savings=100000))  # קרן חירום מלאה (יעד 90,000)
     html = appmod.make_monthly_handler(store, uid)(40000, 4000, 2500, "אחוז מהנטו", 25)
-    assert "מה לעשות עם ₪10,000" in html and "25% מהנטו שלך (₪40,000)" in html
+    assert 'pc-total">₪10,000<' in html and "25% מהנטו שלך (₪40,000)" in html
     assert "מדד מניות ארה&quot;ב" in html and "₪2,750" in html and "קרן חירום (" not in html
     assert "מכירה" in html and "קנה" not in html  # "אין הצעות מכירה", בלי פעולות קנייה של נכס ספציפי
     event = store.list_salary_events(uid)[0]
@@ -44,10 +51,10 @@ def test_monthly_report_with_partial_profile_lists_what_is_missing():
 
 def test_payslip_upload_fills_fields(monkeypatch):
     store, uid = new_store()
-    doc = {"doc_type": "payslip", "period": "2026-10", "data": {}, "warnings": [],
+    doc = {"doc_type": "payslip", "period": MONTHS[-2], "data": {}, "warnings": [],
            "summary": {"net_to_bank": 17200.0, "pension_monthly_total": 2100.0, "study_fund_monthly_total": 900.0}}
     monkeypatch.setattr(appmod, "read_payslip", lambda path: doc)
-    net, pension, study, status = appmod.make_payslip_handler(store, uid)("slip.pdf")
+    net, pension, study, _, status = appmod.make_payslip_handler(store, uid)("slip.pdf")
     assert (net, pension, study) == (17200.0, 2100.0, 900.0) and "התלוש נקרא" in status
     assert store.conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 1
 
@@ -73,7 +80,7 @@ def test_default_percent_comes_from_interview_and_user_can_change_it():
     mode, value, *_ = appmod.make_monthly_defaults_handler(store, uid)()
     assert mode["value"] == "אחוז מהנטו" and value["value"] == 25.0 and "אפשר לשנות" in value["info"]
     html = appmod.make_monthly_handler(store, uid)(40000, 0, 0, "אחוז מהנטו", 10)  # המשתמש שינה ל-10%
-    assert "מה לעשות עם ₪4,000" in html
+    assert 'pc-total">₪4,000<' in html
 
 
 def test_no_default_percent_when_interview_has_no_values():
@@ -96,11 +103,11 @@ def test_emergency_fund_is_not_requested_again_every_month():
     store, uid = new_store()
     store.save_profile(uid, complete_profile(monthly_expenses=10000, liquid_savings=30000))  # חוסר 30,000
     run = appmod.make_monthly_handler(store, uid)
-    for _ in range(6):
-        run(40000, 0, 0, "סכום קבוע בשקלים", 5000)
+    for month in MONTHS[-4:-1]:
+        run(40000, 0, 0, "סכום קבוע בשקלים", 10000, period=month)
     events = store.list_salary_events(uid)
-    assert [e["allocation"]["emergency_amount"] for e in reversed(events)] == [5000] * 6
-    html = run(40000, 0, 0, "סכום קבוע בשקלים", 5000)  # חודש 7: החוסר מולא
+    assert [e["allocation"]["emergency_amount"] for e in reversed(events)] == [10000] * 3
+    html = run(40000, 0, 0, "סכום קבוע בשקלים", 5000)  # חודש 4: החוסר מולא
     assert store.list_salary_events(uid)[0]["allocation"]["emergency_amount"] == 0
     assert "קרן החירום מלאה" in html
 
@@ -109,8 +116,8 @@ def test_emergency_history_counts_more_than_twelve_reports():
     store, uid = new_store()
     store.save_profile(uid, complete_profile(monthly_expenses=10000, liquid_savings=0))  # חוסר 60,000
     run = appmod.make_monthly_handler(store, uid)
-    for _ in range(13):
-        run(40000, 0, 0, "סכום קבוע בשקלים", 4000)  # 13 x 4,000 = 52,000
+    for i in range(13):  # 13 x 4,000 = 52,000
+        store.add_salary_event(uid, {"period": f"2020-{i + 1:02d}", "net": 40000, "allocation": {"emergency_amount": 4000}})
     run(40000, 0, 0, "סכום קבוע בשקלים", 10000)
     assert store.list_salary_events(uid)[0]["allocation"]["emergency_amount"] == 8000
 
@@ -120,7 +127,7 @@ def test_single_does_not_see_partner_fields_and_married_does():
     store.save_profile(uid, complete_profile(marital_status="רווק"))
     demo, _ = appmod.build_demo(store, uid)
     assert not component(demo, "נטו בן/בת הזוג החודש (₪, לא חובה)").visible
-    assert not component(demo, "תלוש של בן/בת הזוג PDF (לא חובה)").visible
+    assert not component(demo, "צרף תלוש של בן/בת הזוג (PDF, לא חובה)").visible
     store.save_profile(uid, complete_profile(marital_status="נשוי", spouse_monthly_net_income=15000))
     demo, _ = appmod.build_demo(store, uid)
     assert component(demo, "נטו בן/בת הזוג החודש (₪, לא חובה)").visible
@@ -134,19 +141,19 @@ def test_married_monthly_report_with_and_without_partner_net():
                                              liquid_savings=100000))
     run = appmod.make_monthly_handler(store, uid)
     own = run(40000, 0, 0, "אחוז מהנטו", 10)
-    assert "מה לעשות עם ₪4,000" in own and "נטו שלך" in own
+    assert 'pc-total">₪4,000<' in own and "נטו שלך" in own
     both = run(40000, 0, 0, "אחוז מהנטו", 10, 20000)
-    assert "מה לעשות עם ₪6,000" in both and "נטו משותף" in both and "נטו: שלך · בן/בת הזוג · משותף" in both
+    assert 'pc-total">₪6,000<' in both and "נטו משותף" in both and "נטו: שלך · בן/בת הזוג · משותף" in both
     assert store.list_salary_events(uid)[0]["partner_net"] == 20000
     assert store.load_profile(uid).spouse_monthly_net_income == 15000  # לא נשמר בפרופיל
 
 
 def test_partner_payslip_fills_partner_net_and_rejects_non_payslip(monkeypatch):
     store, uid = new_store()
-    slip = {"doc_type": "payslip", "period": "2026-10", "data": {}, "warnings": [],
+    slip = {"doc_type": "payslip", "period": MONTHS[-2], "data": {}, "warnings": [],
             "summary": {"net_to_bank": 15500.0, "pension_monthly_total": 1900.0, "study_fund_monthly_total": 700.0}}
     monkeypatch.setattr(appmod, "read_payslip", lambda path: slip)
-    net, pension, study, status = appmod.make_payslip_handler(store, uid, appmod.PARTNER_PAYSLIP_OK)("partner.pdf")
+    net, pension, study, _, status = appmod.make_payslip_handler(store, uid, appmod.PARTNER_PAYSLIP_OK)("partner.pdf")
     assert (net, pension, study) == (15500.0, 1900.0, 700.0) and "בן/בת הזוג נקרא" in status
 
     def not_a_payslip(path):
@@ -159,7 +166,7 @@ def test_partner_payslip_fills_partner_net_and_rejects_non_payslip(monkeypatch):
 
 # ---------- פנסיה והשתלמות של בן/בת הזוג ----------
 PARTNER_LABELS = ("נטו בן/בת הזוג החודש (₪, לא חובה)", "פנסיה בן/בת הזוג החודש (₪, לא חובה)",
-                  "השתלמות בן/בת הזוג החודש (₪, לא חובה)", "תלוש של בן/בת הזוג PDF (לא חובה)")
+                  "השתלמות בן/בת הזוג החודש (₪, לא חובה)", "צרף תלוש של בן/בת הזוג (PDF, לא חובה)")
 
 
 def test_partner_pension_and_study_fields_only_for_partnered():
@@ -168,7 +175,7 @@ def test_partner_pension_and_study_fields_only_for_partnered():
     demo, _ = appmod.build_demo(store, uid)
     assert not any(component(demo, label).visible for label in PARTNER_LABELS)
     assert not any(u["visible"] for u in appmod.make_monthly_defaults_handler(store, uid)()[2:])
-    store.save_profile(uid, complete_profile(marital_status="ידוע בציבור", spouse_monthly_net_income=15000))
+    store.save_profile(uid, complete_profile(marital_status="נשוי", spouse_monthly_net_income=15000))
     demo, _ = appmod.build_demo(store, uid)
     assert all(component(demo, label).visible for label in PARTNER_LABELS)
     assert all(u["visible"] for u in appmod.make_monthly_defaults_handler(store, uid)()[2:])
@@ -179,7 +186,7 @@ def test_married_with_partner_values_saves_own_partner_and_combined():
     store.save_profile(uid, complete_profile(marital_status="נשוי", spouse_monthly_net_income=15000,
                                              liquid_savings=100000))
     html = appmod.make_monthly_handler(store, uid)(20000, 2000, 800, "אחוז מהנטו", 10, 15000, 1500, 600)
-    assert "מה לעשות עם ₪3,500" in html and "נטו משותף" in html
+    assert 'pc-total">₪3,500<' in html and "נטו משותף" in html
     e = store.list_salary_events(uid)[0]
     assert (e["net"], e["partner_net"], e["household_net"]) == (20000, 15000, 35000)
     assert (e["pension_contributions"], e["partner_pension"], e["total_pension"]) == (2000, 1500, 3500)
@@ -202,8 +209,9 @@ def test_history_table_shows_combined_amounts():
     store, uid = new_store()
     store.save_profile(uid, complete_profile(marital_status="נשוי", spouse_monthly_net_income=15000,
                                              monthly_expenses=10000, liquid_savings=25000))  # יעד 3 חודשים (שכיר + בן/בת זוג מכניס/ה) = 30,000, חוסר 5,000
-    html = appmod.make_monthly_handler(store, uid)(20000, 2000, 800, "סכום קבוע בשקלים", 7000, 15000, 1500, 600)
-    history = html[html.index("<h3>היסטוריה</h3>"):]
+    appmod.make_monthly_handler(store, uid)(20000, 2000, 800, "סכום קבוע בשקלים", 7000, 15000, 1500, 600)
+    _, history = appmod.make_refresh_handler(store, uid)()
+    assert month_label(MONTHS[-1]) in history
     for header in ("נטו משותף", "פנסיה", "השתלמות", "הופקד", "מזה לקרן חירום"):
         assert f"<th>{header}</th>" in history
     row = history[history.index("<td>"):]
@@ -218,7 +226,7 @@ def test_deposit_above_combined_net_is_rejected_also_with_partner():
     assert "גבוה מהנטו משותף" in run(20000, 0, 0, "סכום קבוע בשקלים", 35000.01, 15000, None, None)
     assert "גבוה מהנטו שלך" in run(20000, 0, 0, "סכום קבוע בשקלים", 20000.01, None, None, None)
     assert store.list_salary_events(uid) == []
-    assert "מה לעשות עם ₪35,000" in run(20000, 0, 0, "סכום קבוע בשקלים", 35000, 15000, None, None)
+    assert 'pc-total">₪35,000<' in run(20000, 0, 0, "סכום קבוע בשקלים", 35000, 15000, None, None)
 
 
 def test_history_reads_old_records_without_combined_fields():
@@ -236,13 +244,155 @@ def test_dashboard_updates_after_monthly_report_and_profile_stays():
     before = refresh()[0]
     assert "₪100,000" in before and "דיווח חודשי" not in before
     run = appmod.make_monthly_handler(store, uid)
-    run(20000, 2000, 800, "סכום קבוע בשקלים", 3000, 15000, 1500, 600)
+    run(20000, 2000, 800, "סכום קבוע בשקלים", 3000, 15000, 1500, 600, period=MONTHS[-2])
     run(20000, 2000, 800, "סכום קבוע בשקלים", 3000, None, None, None)
     after = refresh()[0]
     assert "₪106,000" in after and "₪100,000 מהראיון + ₪6,000 מדיווחים חודשיים" in after
     assert "₪200,000 מהראיון + ₪5,500 מדיווחים חודשיים" in after  # פנסיה: 3,500 + 2,000
     assert "₪40,000 מהראיון + ₪2,200 מדיווחים חודשיים" in after   # השתלמות: 1,400 + 800
     assert store.load_profile(uid) == profile
+
+
+# ---------- חודש אחד = דיווח אחד ----------
+def test_second_report_for_the_month_replaces_and_does_not_count_twice():
+    store, uid = new_store()
+    store.save_profile(uid, complete_profile(monthly_expenses=10000, liquid_savings=57000))  # חוסר 3,000
+    run = appmod.make_monthly_handler(store, uid)
+    assert "במקום הקודם" not in run(40000, 0, 0, "סכום קבוע בשקלים", 2000)
+    html = run(30000, 0, 0, "סכום קבוע בשקלים", 2500)  # אותו חודש, הכנסה אחרת
+    [event] = store.list_salary_events(uid)
+    assert "במקום הקודם" in html and (event["net"], event["set_aside"]) == (30000, 2500)
+    assert event["allocation"]["emergency_amount"] == 2500  # ולא 1,000: הדיווח שהוחלף לא נספר
+
+
+def test_failed_correction_keeps_the_previous_report():
+    store, uid = new_store()
+    store.save_profile(uid, complete_profile())
+    run = appmod.make_monthly_handler(store, uid)
+    run(40000, 0, 0, "סכום קבוע בשקלים", 2000)
+    run(40000, 0, 0, "סכום קבוע בשקלים", 50000)
+    assert "אפשר לדווח" in run(40000, 0, 0, "סכום קבוע בשקלים", 2000, period="2099-01")
+    assert [e["set_aside"] for e in store.list_salary_events(uid)] == [2000]
+
+
+def test_month_choices_cross_the_year():
+    choices = month_choices(date(2026, 12, 28))
+    assert choices[:5] == ["2026-09", "2026-10", "2026-11", "2026-12", "2027-01"]
+    assert len(choices) == 16 and choices[-1] == "2027-12"
+
+
+@pytest.mark.parametrize("period, known", [(MONTHS[-2], True), ("2099-01", False), ("08/2024", False), (None, False)])
+def test_payslip_sets_the_report_month(monkeypatch, period, known):
+    store, uid = new_store()
+    doc = {"doc_type": "payslip", "period": period, "data": {}, "warnings": [], "summary": {"net_to_bank": 1.0}}
+    monkeypatch.setattr(appmod, "read_payslip", lambda path: doc)
+    *_, month, status = appmod.make_payslip_handler(store, uid)("slip.pdf")
+    assert month.get("value") == (period if known else None) and ("לא זוהה חודש" in status) is not known
+
+
+@pytest.mark.parametrize("message", [appmod.PAYSLIP_OK, appmod.PARTNER_PAYSLIP_OK])
+def test_old_payslip_is_not_filled_or_saved(monkeypatch, message):
+    store, uid = new_store()
+    doc = {"doc_type": "payslip", "period": "2024-08", "data": {}, "warnings": [], "summary": {"net_to_bank": 1.0}}
+    monkeypatch.setattr(appmod, "read_payslip", lambda path: doc)
+    *fields, status = appmod.make_payslip_handler(store, uid, message)("slip.pdf")
+    assert "זה תלוש מאוגוסט 2024. העלה תלוש מ-3 החודשים האחרונים." in status and "התלוש נקרא" not in status
+    assert fields == [appmod.NOCHANGE()] * 4 or all("value" not in f for f in fields)
+    assert store.conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 0
+    assert "אפשר לדווח" in appmod.make_monthly_handler(store, uid)(
+        13000, 0, 0, "סכום קבוע בשקלים", 1000, period="2024-08")
+
+
+# ---------- דיווח על חודש שעוד לא הגיע ----------
+def test_planned_month_joins_the_money_only_when_it_arrives(monkeypatch):
+    from portfolio_copilot import db
+    store, uid, run = family_after_two_reports()  # 18,000 + 1,500 + 1,500
+    html = run(13000, 1000, 0, "סכום קבוע בשקלים", 1500, period=NEXT)
+    assert f"מתוכנן: הסכומים ייכנסו למצב שלך כשיגיע {month_label(NEXT)}" in html
+    assert appmod.current_profile(store, uid).liquid_savings == 21000
+    picture, history = appmod.make_refresh_handler(store, uid)()
+    assert "₪21,000" in picture and history.count("מתוכנן") == 1
+    p = save_form(store, uid)  # שמירת הטופס לא "בולעת" את הדיווח העתידי
+    assert (p.liquid_savings, p.pension_balance) == (21000, 142000)
+    monkeypatch.setattr(db, "current_month", lambda: NEXT)
+    assert store.list_new_reports(uid)[0]["period"] == NEXT and len(store.list_new_reports(uid)) == 1
+    assert appmod.current_profile(store, uid).liquid_savings == 22500
+
+
+def test_planning_a_later_month_counts_what_was_planned_before_it():
+    store, uid, run = family_after_two_reports()
+    run(13000, 1000, 0, "סכום קבוע בשקלים", 1500, period=NEXT)
+    assert "חסרים ₪42,000 בקרן החירום" in run(13000, 1000, 0, "סכום קבוע בשקלים", 1500, period=AFTER_NEXT)
+    assert shortfall_after(store, uid, run) == "₪43,500"  # החודש הנוכחי לא סופר את מה שמתוכנן אחריו
+
+
+# ---------- השמירה האחרונה בפרופיל קובעת ----------
+def save_form(store, uid, **typed):
+    """שמירת הטופס כמו שהוא מוצג עכשיו, עם מה שהמשתמש שינה בו."""
+    shown = {f: u["value"] for f, u in zip(appmod.FORM_FIELDS, appmod.make_form_refresh_handler(store, uid)())}
+    status, *_ = appmod.make_form_handler(store, uid)(*[{**shown, **typed}[f] for f in appmod.FORM_FIELDS], "")
+    assert "הטופס נשמר" in status
+    return store.load_profile(uid)
+
+
+def family_after_two_reports():
+    store, uid = new_store()
+    store.save_profile(uid, complete_profile(marital_status="נשוי", spouse_monthly_net_income=11000, children_count=2,
+                                             monthly_expenses=21500, liquid_savings=18000, pension_balance=140000))
+    run = appmod.make_monthly_handler(store, uid)
+    for month in MONTHS[-3:-1]:
+        run(13000, 1000, 0, "סכום קבוע בשקלים", 1500, period=month)
+    return store, uid, run
+
+
+def shortfall_after(store, uid, run):
+    html = run(13000, 1000, 0, "סכום קבוע בשקלים", 1500)
+    return next(s for s in ("₪43,500", "₪40,500", "₪46,500") if f"חסרים {s} בקרן החירום" in html)
+
+
+def test_updating_savings_in_the_form_replaces_instead_of_adding():
+    store, uid, run = family_after_two_reports()
+    assert save_form(store, uid, liquid_savings="21,000").liquid_savings == 21000
+    assert "₪21,000" in appmod.make_refresh_handler(store, uid)()[0]
+    assert shortfall_after(store, uid, run) == "₪43,500"  # 64,500 פחות 21,000. קודם נספר פעמיים: 40,500
+
+
+def test_saving_the_form_for_another_field_keeps_the_deposits():
+    store, uid, run = family_after_two_reports()
+    p = save_form(store, uid, children_count="3")
+    assert (p.children_count, p.liquid_savings, p.pension_balance) == (3, 21000, 142000)
+    assert save_form(store, uid) == p  # שמירה חוזרת לא מוסיפה שוב
+    assert shortfall_after(store, uid, run) == "₪43,500"
+
+
+def test_without_a_profile_update_reports_keep_adding():
+    store, uid, run = family_after_two_reports()
+    assert store.load_profile(uid).liquid_savings == 18000
+    assert shortfall_after(store, uid, run) == "₪43,500"
+
+
+def test_correcting_a_report_already_in_the_profile_does_not_add_it_again():
+    store, uid, run = family_after_two_reports()
+    save_form(store, uid)
+    run(13000, 1000, 0, "סכום קבוע בשקלים", 1600, period=MONTHS[-2])
+    assert appmod.current_profile(store, uid).liquid_savings == 21000
+
+
+def test_chat_update_of_savings_replaces_and_keeps_the_other_deposits(monkeypatch):
+    import json
+    from test_agent_flow import Call, FakeClient, Msg
+    from portfolio_copilot import agent
+    store, uid, run = family_after_two_reports()
+
+    def say(args):
+        monkeypatch.setattr(agent, "client", FakeClient([
+            Msg(tool_calls=[Call("c", "update_profile", json.dumps(args))]), Msg(content="עודכן")]))
+        return agent.chat_step([{"role": "user", "content": "עדכון"}], store.load_profile(uid), store, uid)[1]
+
+    assert say({"monthly_expenses": 21500}).liquid_savings == 18000 and len(store.list_new_reports(uid)) == 2
+    p = say({"liquid_savings": 21000})
+    assert (p.liquid_savings, p.pension_balance) == (21000, 142000) and store.load_profile(uid) == p
+    assert shortfall_after(store, uid, run) == "₪43,500"
 
 
 def test_proposal_says_it_uses_interview_state():
@@ -268,7 +418,7 @@ def test_report_button_refreshes_dashboard():
 def test_payslip_warnings_are_shown_under_the_reading_result(monkeypatch, message):
     store, uid = new_store()
     warnings = ["ברוטו פחות ניכויי חובה לא שווה לנטו", "חודש התלוש לא בפורמט YYYY-MM"]
-    doc = {"doc_type": "payslip", "period": "2026-10", "data": {}, "warnings": warnings,
+    doc = {"doc_type": "payslip", "period": MONTHS[-2], "data": {}, "warnings": warnings,
            "summary": {"net_to_bank": 17200.0, "pension_monthly_total": 2100.0, "study_fund_monthly_total": 900.0}}
     monkeypatch.setattr(appmod, "read_payslip", lambda path: doc)
     net, *_, status = appmod.make_payslip_handler(store, uid, message)("slip.pdf")
@@ -279,7 +429,7 @@ def test_payslip_warnings_are_shown_under_the_reading_result(monkeypatch, messag
 
 def test_payslip_without_warnings_shows_no_warning_box(monkeypatch):
     store, uid = new_store()
-    doc = {"doc_type": "payslip", "period": "2026-10", "data": {}, "warnings": [],
+    doc = {"doc_type": "payslip", "period": MONTHS[-2], "data": {}, "warnings": [],
            "summary": {"net_to_bank": 1.0, "pension_monthly_total": None, "study_fund_monthly_total": None}}
     monkeypatch.setattr(appmod, "read_payslip", lambda path: doc)
     *_, status = appmod.make_payslip_handler(store, uid)("slip.pdf")

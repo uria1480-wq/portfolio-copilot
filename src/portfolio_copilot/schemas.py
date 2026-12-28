@@ -2,6 +2,12 @@ from datetime import date
 from typing import Literal, Optional, List
 from pydantic import BaseModel, Field, field_validator
 
+
+def current_month(today: date | None = None) -> str:
+    """החודש הנוכחי בפורמט של הדיווחים: YYYY-MM."""
+    return (today or date.today()).strftime("%Y-%m")
+
+
 def format_money(x: float) -> str:
     """סכום בשקלים לתצוגה, בלי אגורות: ₪12,345. הפונקציה היחידה לעיצוב כסף (הצעה, תמונת מצב, ממשק)."""
     return f"₪{x:,.0f}"
@@ -19,6 +25,46 @@ def normalize_note(text) -> str:
     return " ".join(str(text).split())
  
  
+LIFE_STAGES = ("נוער", "סטודנט", "משפחה צעירה", "לקראת פרישה", "פנסיונר")
+RISK_LEVELS = ("שמרני", "מאוזן", "אגרסיבי")
+SALARIED, SELF_EMPLOYED, NOT_WORKING = "שכיר/ה", "עצמאי/ת", "לא עובד/ת"
+EMPLOYMENT_OPTIONS = (SALARIED, SELF_EMPLOYED, NOT_WORKING, "סטודנט/ית", "חייל/ת", "פנסיונר/ית", "תלמיד/ה")
+MAX_INCOME_SOURCES = 6
+MAX_SOURCE_DESCRIPTION = 80
+MAX_GOALS = 4
+MAX_LIFE_STAGE_TEXT = 300
+MAX_CHILDREN = 20
+
+
+def employment_conflict(statuses) -> bool:
+    """הצירוף היחיד שסותר את עצמו: "לא עובד/ת" יחד עם שכיר/ה או עצמאי/ת. כל שאר הצירופים מותרים."""
+    return NOT_WORKING in statuses and (SALARIED in statuses or SELF_EMPLOYED in statuses)
+
+
+class IncomeSource(BaseModel):
+    """מקור הכנסה אחד של המשתמש, כשיש כמה (למשל משרת סטודנט ועסק קטן). נאסף מהטקסט החופשי בטופס."""
+    kind: Literal[EMPLOYMENT_OPTIONS]
+    description: str = ""
+    monthly_net: Optional[float] = Field(default=None, ge=0)
+    variable: Optional[bool] = None  # True = הכנסה משתנה, False = קבועה, None = לא נאמר
+
+    @field_validator("description")
+    @classmethod
+    def _clean_description(cls, value: str) -> str:
+        return normalize_note(value)[:MAX_SOURCE_DESCRIPTION]
+
+
+class Goal(BaseModel):
+    """יעד אחד, כשלמשתמש יש כמה (למשל דירה בעוד 5 שנים וגם פנסיה). נאסף מהטקסט החופשי בטופס."""
+    description: str
+    years: Optional[float] = Field(default=None, ge=0, le=80)  # בעוד כמה שנים, רק אם נאמר
+
+    @field_validator("description")
+    @classmethod
+    def _clean_description(cls, value: str) -> str:
+        return normalize_note(value)[:MAX_SOURCE_DESCRIPTION]
+
+
 class InvestorProfile(BaseModel):
     """פרופיל משקיע הוליסטי המותאם לכל שלב בחיים"""
  
@@ -29,6 +75,11 @@ class InvestorProfile(BaseModel):
         description="שלב בחיים: נוער / סטודנט / משפחה צעירה / לקראת פרישה / פנסיונר",
     )
  
+    life_stage_text: Optional[str] = Field(
+        default=None, max_length=MAX_LIFE_STAGE_TEXT,
+        description="שלב בחיים במילים של המשתמש, כמו שנכתב בטופס. נשמר תמיד, גם כש-life_stage הוא רק הקירוב שלו",
+    )
+
     # היקף ותזרים
     initial_amount: Optional[float] = Field(default=None, description="סכום ראשוני להשקעה (אם צוין)")
     monthly_deposit: Optional[float] = Field(default=None, description="הפקדה חודשית מתוכננת (אם צוינה)")
@@ -41,6 +92,9 @@ class InvestorProfile(BaseModel):
     investment_goal: Optional[str] = Field(
         default=None,
         description="מטרת ההשקעה העיקרית (עצמאות כלכלית, דירה, פנסיה, בר מצווה וכו')",
+    )
+    goals: List[Goal] = Field(
+        default_factory=list, description="פירוט היעדים, כשיש כמה. החישוב משתמש ב-investment_horizon_years"
     )
     relevant_vehicles: List[str] = Field(
         default_factory=list,
@@ -68,9 +122,16 @@ class InvestorProfile(BaseModel):
     # תמונת המצב הפיננסית מהראיון (תרחיש 2). סכומים בשקלים, לא שליליים.
     marital_status: Optional[str] = Field(default=None, description="מצב משפחתי")
     spouse_monthly_net_income: Optional[float] = Field(
-        default=None, ge=0, description="הכנסה נטו חודשית של בן/בת הזוג. נדרשת רק לנשוי או ידוע בציבור"
+        default=None, ge=0, description="הכנסה נטו חודשית של בן/בת הזוג. נדרשת רק לנשוי"
     )
-    employment_status: Optional[str] = Field(default=None, description="מצב תעסוקתי")
+    children_count: Optional[int] = Field(
+        default=None, ge=0, le=MAX_CHILDREN, description="מספר ילדים (0 = אין). נשאל רק מי שלא רווק"
+    )
+    # רשימה ולא ערך אחד: אפשר להיות גם שכיר/ה, גם סטודנט/ית וגם עצמאי/ת. פרופיל ישן עם מחרוזת נטען כרשימה
+    employment_status: Optional[List[str]] = Field(default=None, description="מצב תעסוקתי, אחד או יותר")
+    income_sources: List[IncomeSource] = Field(
+        default_factory=list, description="פירוט מקורות ההכנסה, כשיש כמה. נשמר אחרי אישור המשתמש (intake.py)"
+    )
     monthly_net_income: Optional[float] = Field(default=None, ge=0, description="הכנסה נטו חודשית")
     monthly_expenses: Optional[float] = Field(default=None, ge=0, description="הוצאות חודשיות")
     liquid_savings: Optional[float] = Field(default=None, ge=0, description="כסף נזיל וחסכונות בבנק")
@@ -87,6 +148,17 @@ class InvestorProfile(BaseModel):
         default_factory=list,
         description="הערות קצרות על אירועים קרובים בחיים שמשפיעים על הכסף (חתונה, דירה, מחלה, שינוי עבודה)",
     )
+
+    @field_validator("marital_status", mode="before")
+    @classmethod
+    def _legacy_partner(cls, value):
+        """פרופיל ישן: "ידוע בציבור" ירד מהרשימה ונטען כ"נשוי", כדי שהכנסת בן/בת הזוג לא תלך לאיבוד."""
+        return MARRIED if value == LEGACY_PARTNER_STATUS else value
+
+    @field_validator("employment_status", mode="before")
+    @classmethod
+    def _status_as_list(cls, value):
+        return [value] if isinstance(value, str) else value or None
 
     @field_validator("life_notes")
     @classmethod
@@ -115,8 +187,12 @@ class InvestorProfile(BaseModel):
         ])
 
     def is_partnered(self) -> bool:
-        """נשוי או ידוע בציבור. רק אז נשאלת הכנסת בן/בת הזוג ומוצגים שדות בן/בת הזוג בדיווח החודשי."""
+        """נשוי. רק אז נשאלת הכנסת בן/בת הזוג ומוצגים שדות בן/בת הזוג בדיווח החודשי."""
         return self.marital_status in PARTNERED_STATUSES
+
+    def asks_children(self) -> bool:
+        """מצב משפחתי ידוע ושונה מרווק. רק אז נשאל ומוצג מספר הילדים."""
+        return self.marital_status in CHILDREN_STATUSES
 
     def missing_fields(self) -> list[str]:
         """מה עוד חסר כדי שהראיון יהיה מלא, בסדר קבוע שבו שואלים (שאלה אחת בכל פעם).
@@ -127,6 +203,8 @@ class InvestorProfile(BaseModel):
         for field in INTERVIEW_FIELDS:
             if field == "spouse_monthly_net_income" and not self.is_partnered():
                 continue
+            if field == "children_count" and not self.asks_children():
+                continue
             if getattr(self, field) is None and field not in self.unknown_fields:
                 missing.append(field)
         if self.recommended_risk_level is None:
@@ -136,22 +214,24 @@ class InvestorProfile(BaseModel):
         return missing
 
 
-LIFE_STAGES = ("נוער", "סטודנט", "משפחה צעירה", "לקראת פרישה", "פנסיונר")
-RISK_LEVELS = ("שמרני", "מאוזן", "אגרסיבי")
-EMPLOYMENT_OPTIONS = ("שכיר/ה", "עצמאי/ת", "לא עובד/ת", "סטודנט/ית", "חייל/ת", "פנסיונר/ית", "תלמיד/ה")
-MARITAL_OPTIONS = ("רווק", "נשוי", "ידוע בציבור", "גרוש", "אלמן")
-PARTNERED_STATUSES = ("נשוי", "ידוע בציבור")
+SINGLE, MARRIED = "רווק", "נשוי"
+MARITAL_OPTIONS = (SINGLE, MARRIED, "גרוש", "אלמן")
+PARTNERED_STATUSES = (MARRIED,)
+CHILDREN_STATUSES = tuple(o for o in MARITAL_OPTIONS if o != SINGLE)
+LEGACY_PARTNER_STATUS = "ידוע בציבור"  # אפשרות מגרסה קודמת
+CHILDREN_FOR_SINGLE = "מספר ילדים לא נשמר למי שרווק. אם יש ילדים, אפשר לשמור זאת כהערה (add_life_note)"
 AMOUNT_FIELDS = ("spouse_monthly_net_income", "monthly_net_income", "monthly_expenses", "liquid_savings",
                  "monthly_debt_payments", "pension_balance", "study_fund_balance", "other_assets")
 
 # סדר השאלות בראיון אחרי הגיל ולפני רמת הסיכון (תרחיש 2 ב-design/mvp.md)
-INTERVIEW_FIELDS = ("marital_status", "spouse_monthly_net_income", "employment_status", "monthly_net_income", "monthly_expenses", "monthly_deposit",
+INTERVIEW_FIELDS = ("marital_status", "children_count", "spouse_monthly_net_income", "employment_status",
+                    "monthly_net_income", "monthly_expenses", "monthly_deposit",
                     "liquid_savings", "monthly_debt_payments", "pension_balance", "study_fund_balance",
                     "other_assets", "investment_goal", "investment_horizon_years")
 
 # על אילו שדות אפשר לענות "לא יודע" ועל אילו "אין"
 UNKNOWN_ALLOWED = ("employment_status", *AMOUNT_FIELDS, "investment_goal")
-NONE_ALLOWED = (*AMOUNT_FIELDS, "investment_goal")
+NONE_ALLOWED = ("children_count", *AMOUNT_FIELDS, "investment_goal")
 GOAL_NONE_TEXT = "אין יעד מוגדר"
 
 # "לא יודע" מתקבל רק כשהמשתמש אמר זאת במפורש. בסט ההערכה המודל סימן "לא יודע" על "אממ... תלוי",
@@ -205,6 +285,16 @@ def _choice(options):
     return check
 
 
+def _employment(value):
+    """מצב אחד (מחרוזת) או כמה (רשימה) -> רשימה בסדר קבוע. נדחים רק ערך לא מוכר וצירוף שסותר את עצמו."""
+    items = [value] if isinstance(value, str) else value
+    if not isinstance(items, (list, tuple)) or not items or any(x not in EMPLOYMENT_OPTIONS for x in items):
+        return None, f"ערך לא חוקי. אפשר לבחור אחד או יותר: {' / '.join(EMPLOYMENT_OPTIONS)}"
+    if employment_conflict(items):
+        return None, f"\"{NOT_WORKING}\" לא מסתדר עם \"{SALARIED}\" או \"{SELF_EMPLOYED}\". צריך לבחור מה נכון"
+    return [o for o in EMPLOYMENT_OPTIONS if o in items], None
+
+
 def _bool(value):
     if not isinstance(value, bool):
         return None, "צריך להיות true או false"
@@ -222,8 +312,9 @@ PROFILE_VALIDATORS = {
     "recommended_risk_level": _choice(RISK_LEVELS),
     "risk_confirmed": _bool,
     "agent_reasoning": _text,
-    "employment_status": _choice(EMPLOYMENT_OPTIONS),
+    "employment_status": _employment,
     "marital_status": _choice(MARITAL_OPTIONS),
+    "children_count": lambda v: _number(v, 0, MAX_CHILDREN, integer=True),
     **{field: (lambda v: _number(v, 0)) for field in AMOUNT_FIELDS},
 }
 
@@ -329,7 +420,7 @@ def apply_profile_update(current: InvestorProfile, patch: dict, today: date | No
         if name not in NONE_ALLOWED:
             rejected[name] = "אי אפשר לענות 'אין' על השדה הזה"
             continue
-        data[name] = GOAL_NONE_TEXT if name == "investment_goal" else 0.0
+        data[name] = GOAL_NONE_TEXT if name == "investment_goal" else 0 if name == "children_count" else 0.0
         data["unknown_fields"] = [f for f in data["unknown_fields"] if f != name]
         accepted[name] = data[name]
 
@@ -345,6 +436,11 @@ def apply_profile_update(current: InvestorProfile, patch: dict, today: date | No
         if name not in data["unknown_fields"]:
             data["unknown_fields"] = [*data["unknown_fields"], name]
         accepted[name] = "unknown"
+
+    if data["marital_status"] == SINGLE and data["children_count"] is not None:
+        data["children_count"] = None
+        if accepted.pop("children_count", None) is not None:
+            rejected["children_count"] = CHILDREN_FOR_SINGLE
 
     if data["recommended_risk_level"] != current.recommended_risk_level:
         data["risk_confirmed"] = False

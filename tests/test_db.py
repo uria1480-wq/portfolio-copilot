@@ -31,15 +31,46 @@ def test_users_are_isolated():
     assert s.load_profile(b) == InvestorProfile() and s.list_salary_events(b) == []
 
 
-def test_salary_events_newest_first_and_survive_reopen(tmp_path):
+def test_salary_events_latest_month_first_and_survive_reopen(tmp_path):
     path = tmp_path / "p.db"
     s = Store(path)
     uid = s.get_or_create_user("uria")
-    for net in (1000.0, 2000.0):
-        s.add_salary_event(uid, {"period": "2026-11", "net": net})
+    for period, net in (("2026-11", 1000.0), ("2026-12", 2000.0), ("2026-10", 500.0)):
+        s.add_salary_event(uid, {"period": period, "net": net})
     s.close()
     s2 = Store(path)
-    assert [e["net"] for e in s2.list_salary_events(s2.get_or_create_user("uria"))] == [2000.0, 1000.0]
+    assert [e["net"] for e in s2.list_salary_events(s2.get_or_create_user("uria"))] == [2000.0, 1000.0, 500.0]
+
+
+def test_second_report_for_a_month_replaces_the_first():
+    s = Store(":memory:")
+    a, b = s.get_or_create_user("a"), s.get_or_create_user("b")
+    s.add_salary_event(b, {"period": "2026-11", "net": 7.0})
+    assert s.add_salary_event(a, {"period": "2026-11", "net": 1000.0}) is False
+    assert s.add_salary_event(a, {"period": "2026-11", "net": 1200.0}) is True
+    assert [e["net"] for e in s.list_salary_events(a)] == [1200.0] and [e["net"] for e in s.list_salary_events(b)] == [7.0]
+
+
+def test_old_duplicate_rows_are_read_once():
+    s = Store(":memory:")
+    uid = s.get_or_create_user("a")
+    with s.conn:
+        for net in (1.0, 2.0):  # נשמרו לפני שהייתה שורה אחת לחודש
+            s.conn.execute("INSERT INTO salary_events (user_id, period, net, data_json, created_at) VALUES (?, ?, ?, ?, ?)",
+                           (uid, "2026-11", net, f'{{"period": "2026-11", "net": {net}}}', "x"))
+    assert [e["net"] for e in s.list_salary_events(uid)] == [2.0]
+
+
+def test_reports_marked_in_profile_stay_marked_when_corrected():
+    s = Store(":memory:")
+    uid = s.get_or_create_user("a")
+    s.add_salary_event(uid, {"period": "2026-11", "net": 1.0})
+    assert len(s.list_new_reports(uid)) == 1
+    s.mark_reports_in_profile(uid)
+    s.add_salary_event(uid, {"period": "2026-11", "net": 2.0})
+    assert s.list_new_reports(uid) == [] and len(s.list_salary_events(uid)) == 1
+    s.add_salary_event(uid, {"period": "2026-12", "net": 3.0})
+    assert [e["period"] for e in s.list_new_reports(uid)] == ["2026-12"]
 
 
 def test_old_saved_profile_is_cleaned_on_load_and_next_save():

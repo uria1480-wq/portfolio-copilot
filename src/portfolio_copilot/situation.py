@@ -15,7 +15,8 @@ SECTIONS = [
     ("עליך", [
         ("age", "גיל", "int"),
         ("marital_status", "מצב משפחתי", "text"),
-        ("employment_status", "מצב תעסוקתי", "text"),
+        ("children_count", "מספר ילדים", "int"),
+        ("employment_status", "מצב תעסוקתי", "list"),
     ]),
     ("תזרים חודשי", [
         ("monthly_net_income", "הכנסה נטו חודשית", "money"),
@@ -44,6 +45,8 @@ def format_value(kind: str, value) -> str:
         return EMPTY
     if kind == "money":
         return format_money(value)
+    if kind == "list":
+        return " + ".join(value)
     if kind == "years":
         return f"{value} שנים"
     return str(value)
@@ -69,6 +72,25 @@ def monthly_additions(history: list[dict]) -> dict:
     }
 
 
+def with_reports(profile: InvestorProfile, new_reports: list[dict]) -> InvestorProfile:
+    """הפרופיל עם הסכומים של היום: מה שבפרופיל ועוד הדיווחים שעדיין לא כלולים בו. סכום חסר נשאר חסר."""
+    return profile.model_copy(update={key: round(getattr(profile, key) + added, 2)
+                                      for key, added in monthly_additions(new_reports).items()
+                                      if added and getattr(profile, key) is not None})
+
+
+def update_balances(store, user_id: int, before: InvestorProfile, after: InvestorProfile,
+                    changed) -> InvestorProfile:
+    """עדכון פרופיל מחוץ לטופס (שיחה). אם נמסר כסף נזיל, פנסיה או השתלמות, הסכום החדש הוא מה שיש היום ומחליף
+    את הקודם. הדיווחים עד עכשיו נכנסים גם לשאר הסכומים, ומסומנים ככלולים בפרופיל. אחרת הפרופיל מוחזר כמו שהוא."""
+    keys = monthly_additions([]).keys()
+    if not any(k in changed for k in keys):
+        return after
+    today = with_reports(before, store.list_new_reports(user_id))
+    store.mark_reports_in_profile(user_id)
+    return after.model_copy(update={k: getattr(today, k) for k in keys if k not in changed})
+
+
 def _add_monthly(row: dict, added: float) -> None:
     """מוסיף לשורה את מה שנוסף מהדיווחים. הבסיס מהראיון נשאר במקור "ראיון", והתוספת מסומנת בנפרד.
     אם הבסיס חסר, לא ממציאים סכום: הערך נשאר ריק, ורק ההסבר מראה מה נוסף."""
@@ -91,6 +113,8 @@ def build_situation(profile: InvestorProfile, history: list[dict] | None = None)
         rows = []
         for key, label, kind in fields:
             if key == "spouse_monthly_net_income" and not profile.is_partnered():
+                continue
+            if key == "children_count" and not profile.asks_children():
                 continue
             value = getattr(profile, key)
             if value is not None:

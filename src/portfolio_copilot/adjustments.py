@@ -277,8 +277,8 @@ ADJUST_PROMPT = f"""אתה בודק אם בנתוני משקיע יש גורם �
 אתה לא מחשב אחוזים, סכומים או תמהיל. אתה מחזיר רק הצעת התאמה במבנה JSON קבוע, והקוד מחליט אם ואיך להחיל אותה.
 
 הגורמים המותרים (רשימה סגורה, factors):
-- unstable_income: הכנסה לא יציבה או משתנה
-- self_employed: employment_status הוא עצמאי/ת
+- unstable_income: הכנסה לא יציבה או משתנה (למשל variable=true באחד מה-income_sources)
+- self_employed: employment_status כולל עצמאי/ת (גם אם יש שם עוד מצבים)
 - dependents: יש תלויים (ילדים, הורים או בני משפחה שהמשתמש מפרנס)
 - high_debt_service: החזר חובות גבוה (safety.reduce_debt_first=true בהצעה)
 - near_term_goal: יעד או הוצאה גדולה בטווח של עד 3 שנים

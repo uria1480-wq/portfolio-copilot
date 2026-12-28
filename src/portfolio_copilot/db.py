@@ -4,7 +4,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from portfolio_copilot.schemas import InvestorProfile
+from portfolio_copilot.schemas import InvestorProfile, current_month
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS profiles (
 );
 
 -- holdings, deposits, plans: טבלאות מגרסאות קודמות. לא בשימוש, ונשארות כדי לא לשנות מסד קיים.
--- state: ערכים לפי מפתח לכל משתמש (JSON). היום: ההתאמה המאושרת להצעה (adjustments.py)
+-- state: ערכים לפי מפתח לכל משתמש (JSON). היום: ההתאמה המאושרת להצעה (adjustments.py), והחודשים שכבר כלולים בפרופיל
 CREATE TABLE IF NOT EXISTS holdings (
     id          INTEGER PRIMARY KEY,
     user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -77,7 +77,8 @@ CREATE TABLE IF NOT EXISTS salary_events (
 """
 
 
-ALL_HISTORY = -1  # SQLite: LIMIT -1 הוא בלי הגבלה. קרן החירום והדשבורד סופרים את כל הדיווחים
+ALL_HISTORY = -1  # SQLite: LIMIT -1 הוא בלי הגבלה
+IN_PROFILE_KEY = "reports_in_profile"  # טבלת state: החודשים שכבר כלולים בסכומים שבפרופיל
 
 
 def _now() -> str:
@@ -153,15 +154,38 @@ class Store:
             self.conn.execute("DELETE FROM state WHERE user_id = ? AND key = ?", (user_id, key))
 
     # --- דיווחים חודשיים ---
-    def add_salary_event(self, user_id: int, result: dict) -> None:
+    # שורה אחת לכל חודש. דיווחים שנשמרו לפני העדכון האחרון של הסכומים בפרופיל כבר כלולים בהם (mark_reports_in_profile)
+    def add_salary_event(self, user_id: int, result: dict) -> bool:
+        """שומר דיווח. דיווח קודם על אותו חודש מוחלף, גם אם הסכומים שונים. מחזיר האם הוחלף דיווח."""
         with self.conn:
+            replaced = self.conn.execute(
+                "DELETE FROM salary_events WHERE user_id = ? AND period = ?", (user_id, result.get("period"))).rowcount
             self.conn.execute(
                 "INSERT INTO salary_events (user_id, period, net, data_json, created_at) VALUES (?, ?, ?, ?, ?)",
                 (user_id, result.get("period"), result["net"], json.dumps(result, ensure_ascii=False), _now()),
             )
+        return replaced > 0
 
     def list_salary_events(self, user_id: int, limit: int = 12) -> list[dict]:
+        """הדיווחים, מהחודש האחרון לראשון. במסד ישן עם כמה שורות לאותו חודש, רק האחרונה שנשמרה נקראת."""
         rows = self.conn.execute(
-            "SELECT data_json FROM salary_events WHERE user_id = ? ORDER BY id DESC LIMIT ?", (user_id, limit)
+            """SELECT data_json FROM salary_events WHERE id IN
+                   (SELECT MAX(id) FROM salary_events WHERE user_id = ? GROUP BY COALESCE(period, id))
+               ORDER BY period DESC, id DESC LIMIT ?""", (user_id, limit)
         ).fetchall()
         return [json.loads(r["data_json"]) for r in rows]
+
+    def mark_reports_in_profile(self, user_id: int) -> None:
+        """הסכומים בפרופיל עודכנו עכשיו, ולכן כל הדיווחים שכבר נשמרו כלולים בהם, חוץ מחודשים שעוד לא הגיעו.
+        נשמר לפי חודש, כך שגם תיקון מאוחר של דיווח כזה לא מתווסף שוב."""
+        periods = [e.get("period") for e in self.list_salary_events(user_id, ALL_HISTORY)
+                   if (e.get("period") or "") <= current_month()]
+        self.set_state(user_id, IN_PROFILE_KEY, {"periods": periods})
+
+    def list_new_reports(self, user_id: int, until: str | None = None) -> list[dict]:
+        """הדיווחים שעדיין לא כלולים בסכומים שבפרופיל. רק הם מתווספים לכסף הנזיל, לפנסיה, להשתלמות ולקרן החירום.
+        דיווח על חודש עתידי נכנס רק כשהחודש מגיע. until: חודש מאוחר יותר, כדי לתכנן אותו לפי מה שתוכנן לפניו."""
+        until = until or current_month()
+        included = (self.get_state(user_id, IN_PROFILE_KEY) or {}).get("periods", [])
+        return [e for e in self.list_salary_events(user_id, ALL_HISTORY)
+                if e.get("period") not in included and (e.get("period") or "") <= until]

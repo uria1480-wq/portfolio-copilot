@@ -83,23 +83,33 @@ def test_fresh_store_starts_clean_every_time():
     assert second.load_profile(second.get_or_create_user("demo")) == InvestorProfile()
 
 
-def test_demo_builds_with_chat_intake():
+def test_demo_builds_with_form_intake():
     store, uid = new_store()
     demo, _ = appmod.build_demo(store, uid)
     labels = {getattr(b, "label", None) for b in demo.blocks.values()}
-    assert "שיחת היכרות" in labels and "גיל" not in labels  # טופס השאלון כבר לא בשלב 1
+    assert {"גיל", "מצב תעסוקתי", "רמת סיכון"} <= labels and "שיחת היכרות" not in labels
 
 
-def test_three_stages_and_no_analysis_tab():
-    from portfolio_copilot.ui import STAGES, stages_html
-    assert [k for k, _ in STAGES] == ["intake", "picture", "monthly"]
-    assert "ניתוח והדרכה" not in stages_html({})
+def test_tabs_and_only_needed_buttons():
+    """לשונית לכל שלב, בלי כפתורי מעבר ורענון. כפתורי ההתאמה מוסתרים עד שיש מה לאשר."""
     store, uid = new_store()
     demo, _ = appmod.build_demo(store, uid)
-    texts = {str(getattr(b, attr, "")) for b in demo.blocks.values() for attr in ("label", "value")}
-    assert "המשך לניהול חודשי" in texts and "3. ניהול חודשי" in texts
-    assert "יש לי שאלה? דבר עם הסוכן" in texts
-    assert not any("ניתוח והדרכה" in t or "נתח את המצב" in t for t in texts)
+    kinds = lambda name: [b for b in demo.blocks.values() if type(b).__name__ == name]
+    assert [t.label for t in kinds("Tab")] == ["היכרות", "המצב שלי", "ניהול חודשי", "שאל את הסוכן"]
+    buttons = {b.value: b for b in kinds("Button")}
+    assert {"שמור והמשך", "קבל הצעה", "חשב חלוקה", "שליחה"} <= set(buttons)
+    assert not any(t.startswith(("רענן", "המשך ל", "יש לי שאלה")) for t in buttons)
+    assert buttons["אשר את ההצעה המותאמת"].parent.visible is False
+    assert buttons["נכון, הוסף לפרופיל"].parent.visible is False
+
+
+def test_save_moves_to_picture_only_when_nothing_is_left_to_do():
+    saved, failed = appmod.banner_html(appmod.FORM_SAVED_MSG), appmod.banner_html(appmod.DETAILS_FAILED_MSG)
+    assert appmod.next_tab(saved, None).selected == "picture"
+    assert appmod.next_tab(appmod.banner_html(appmod.DETAILS_APPROVED_MSG), None).selected == "picture"
+    for status, pending in ((saved, object()), (failed, None), ("", None),
+                            (appmod.form_errors_html({"age": "צריך למלא"}), None)):
+        assert not isinstance(appmod.next_tab(status, pending), appmod.gr.Tabs)
 
 
 def test_app_does_not_see_llm_client_or_model_name():

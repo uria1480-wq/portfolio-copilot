@@ -9,11 +9,11 @@ from portfolio_copilot.schemas import InvestorProfile
 from portfolio_copilot.situation import build_situation, format_value, load_situation
 from portfolio_copilot.ui import situation_html
 
-PROFILE_KEYS = ["age", "marital_status", "employment_status", "monthly_net_income", "spouse_monthly_net_income",
+PROFILE_KEYS = ["age", "marital_status", "children_count", "employment_status", "monthly_net_income", "spouse_monthly_net_income",
                 "monthly_expenses", "monthly_debt_payments", "monthly_deposit", "liquid_savings", "pension_balance",
                 "study_fund_balance", "other_assets", "investment_goal", "investment_horizon_years"]
 
-FULL = InvestorProfile(age=38, marital_status="נשוי", spouse_monthly_net_income=11000, employment_status="שכיר/ה",
+FULL = InvestorProfile(age=38, marital_status="נשוי", children_count=2, spouse_monthly_net_income=11000, employment_status="שכיר/ה",
                        monthly_net_income=16000, monthly_expenses=12000, monthly_debt_payments=2500,
                        monthly_deposit=3000, liquid_savings=45000, pension_balance=210000, study_fund_balance=60000,
                        other_assets=15000, investment_goal="דירה", investment_horizon_years=12)
@@ -45,7 +45,8 @@ def test_full_profile_shows_all_values_with_interview_source():
     for key in PROFILE_KEYS:
         assert r[key]["source"] == "ראיון" and r[key]["status"] == "known", key
         assert r[key]["display"] == format_value("money" if isinstance(r[key]["value"], float) else
-                                                 "years" if key == "investment_horizon_years" else "text",
+                                                 "years" if key == "investment_horizon_years" else
+                                                 "list" if key == "employment_status" else "text",
                                                  r[key]["value"])
     assert r["spouse_monthly_net_income"]["display"] == "₪11,000"
     assert r["investment_horizon_years"]["display"] == "12 שנים" and r["marital_status"]["display"] == "נשוי"
@@ -63,8 +64,13 @@ def test_unknown_is_dash_not_zero_and_none_is_zero():
 
 def test_spouse_income_row_only_when_partnered():
     assert "spouse_monthly_net_income" not in rows(build_situation(InvestorProfile(marital_status="רווק")))
-    r = rows(build_situation(InvestorProfile(marital_status="ידוע בציבור")))
+    r = rows(build_situation(InvestorProfile(marital_status="נשוי")))
     assert r["spouse_monthly_net_income"]["display"] == "—"
+
+
+def test_children_row_unless_single():
+    assert "children_count" not in rows(build_situation(InvestorProfile(marital_status="רווק")))
+    assert rows(build_situation(InvestorProfile(marital_status="גרוש", children_count=0)))["children_count"]["display"] == "0"
 
 
 def test_old_intake_and_old_manual_values_are_not_displayed():

@@ -47,8 +47,8 @@ def suggest(monkeypatch, store, uid, content=ANSWER):
 
 def test_full_journey_interview_to_monthly_report(monkeypatch):
     store, uid = new_store()
-    chat = appmod.make_intake_chat_handler(store, uid)
-    history = appmod.intake_opening(store.load_profile(uid))
+    chat = appmod.make_chat_handler(store, uid)
+    history = []
     start = complete_profile(**PROFILE).model_copy(update={"risk_confirmed": False})
     store.save_profile(uid, start)
 
@@ -124,6 +124,17 @@ def test_llm_failure_or_no_factor_falls_back_to_base(monkeypatch, content):
     assert appmod.make_proposal_handler(store, uid)() == appmod.proposal_html(
         appmod.build_proposal(store.load_profile(uid)))
     assert monthly(store, uid)["emergency_amount"] == baseline["emergency_amount"]
+
+
+def test_adjustment_buttons_follow_what_can_be_decided():
+    store, uid = ready_store()
+    show = lambda pending: tuple(u["visible"] for u in appmod.make_adjustment_buttons_handler(store, uid)(pending))
+    pending = ProposalAdjustments.model_validate_json(ANSWER)
+    assert show(None) == (False, False) and show(pending) == (True, True)
+    appmod.make_approve_handler(store, uid)(pending)
+    assert show(None) == (True, False)  # אושרה: נשאר רק הכפתור שמחזיר לבסיסית
+    appmod.make_reject_handler(store, uid)(None)
+    assert show(None) == (False, False)
 
 
 def test_flag_off_behaves_like_today(monkeypatch):

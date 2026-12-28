@@ -8,7 +8,9 @@ from openai import OpenAI
 from portfolio_copilot.schemas import InvestorProfile
 from portfolio_copilot.adjustments import ProposalAdjustments, suggest_adjustments
 from portfolio_copilot.documents import extract_json, read_document
+from portfolio_copilot.intake import IntakeDetails, extract_details
 from portfolio_copilot.agent_tools import NO_BUY_PHRASE, PROFILE_TOOLS, run_profile_tool, run_tool, tool_specs
+from portfolio_copilot.situation import update_balances
 
 load_dotenv()
 
@@ -51,12 +53,19 @@ def suggest_proposal_adjustments(profile: InvestorProfile, base_proposal) -> Pro
     ה-client ושם המודל נשארים בתוך המודול הזה."""
     return suggest_adjustments(profile, base_proposal, client, MODEL_NAME)
 
+
+def read_intake_text(texts: dict[str, str], profile: InvestorProfile) -> IntakeDetails | None:
+    """מחלץ פרטים ממה שנכתב במילים בטופס ההיכרות (intake.extract_details). None בכל כשל.
+    ה-client ושם המודל נשארים בתוך המודול הזה."""
+    return extract_details(texts, profile, client, MODEL_NAME)
+
+
 SYSTEM_PROMPT = """אתה Portfolio Copilot – מתכנן ומאפיין פיננסי אישי, בפרויקט אקדמי בקורס "פיתוח פתרונות מבוססי AI".
 אתה לא יועץ השקעות או פנסיה מורשה, ואתה לא מציג את עצמך ככזה. מותר להזכיר זאת בקצרה כשמתאים.
 תפקידך לנהל שיחה אמפתית ומקצועית בעברית: לבנות את פרופיל המשקיע, ולהסביר את ההצעה ואת החלוקה החודשית שהקוד מחשב.
 
 האפליקציה בנויה מארבעה חלקים, ואפשר להפנות אליהם את המשתמש:
-1. היכרות: שיחה עד שהפרופיל מלא ורמת הסיכון מאושרת.
+1. היכרות: טופס עם תיבות, ובסופו שדה חופשי למצבים מורכבים. המשתמש בוחר בו גם את רמת הסיכון.
 2. המצב שלי: תמונת המצב מהפרופיל ומהדיווחים החודשיים, וכפתור "קבל הצעה" (קרן חירום וחובות, תמהיל בסוגי נכסים,
    מסלול לפנסיה ולהשתלמות).
 3. ניהול חודשי: מזינים נטו, פנסיה והשתלמות (או מעלים תלוש), ובוחרים כמה להשקיע החודש. החלוקה נשמרת בהיסטוריה.
@@ -83,6 +92,9 @@ SYSTEM_PROMPT = """אתה Portfolio Copilot – מתכנן ומאפיין פינ
    טווחים ("1%-5%"). הסבר בקצרה שההצעה בפרויקט היא רק בחמשת סוגי הנכסים ושזה מחוץ לתחום, ואפשר להציע לראות את ההצעה.
 
 בניית הפרופיל:
+- רוב הפרופיל כבר מולא בטופס. בשיחה מתקנים או משלימים פרטים.
+- employment_status הוא רשימה: אפשר להיות גם שכיר/ה, גם סטודנט/ית וגם עצמאי/ת. אל תצמצם למצב אחד.
+  income_sources הוא פירוט מקורות ההכנסה מהטופס, לקריאה בלבד.
 - בכל פעם שהמשתמש מוסר פרט על עצמו, קרא ל-update_profile עם השדות שאמר, לפני שאתה עונה.
 - אם שדה הגיע ב-rejected, הסבר בקצרה למה ובקש אותו שוב.
 - אם complete=false, שאל שאלה אחת בלבד, על השדה שב-next_field. אם complete=true, אל תשאל עוד שאלות פרופיל,
@@ -280,6 +292,8 @@ def chat_step(messages_history: list[dict], current_profile: InvestorProfile,
                     profile_tool_ran = True
                     result, new_profile = run_profile_tool(call.function.name, args, current_profile, today,
                                                            user_message)
+                    new_profile = update_balances(store, user_id, current_profile, new_profile,
+                                                  result.get("accepted") or {})
                     if new_profile != current_profile:
                         current_profile = new_profile
                         prompt_messages[1] = profile_message(current_profile)

@@ -4,12 +4,11 @@ import re
 from datetime import date
 
 from portfolio_copilot.adjustments import apply_adjustments, approved_adjustments, describe, effective_adjustments
-from portfolio_copilot.db import ALL_HISTORY
 from portfolio_copilot.monthly import allocate_monthly, amount_from_percent_of_net, emergency_deposited
 from portfolio_copilot.proposal import build_proposal
 from portfolio_copilot.restrictions import ASSET_CLASSES, ASSET_GROUPS, classes_blocked_by, restriction_target
-from portfolio_copilot.schemas import (EMPLOYMENT_OPTIONS, LIFE_STAGES, MARITAL_OPTIONS, MAX_LIFE_NOTE_LENGTH,
-                                       MAX_LIFE_NOTES, NONE_ALLOWED, RISK_LEVELS, UNKNOWN_ALLOWED, InvestorProfile,
+from portfolio_copilot.schemas import (EMPLOYMENT_OPTIONS, LIFE_STAGES, MARITAL_OPTIONS, MAX_CHILDREN,
+                                       MAX_LIFE_NOTE_LENGTH, MAX_LIFE_NOTES, NONE_ALLOWED, RISK_LEVELS, UNKNOWN_ALLOWED, InvestorProfile,
                                        apply_life_note, apply_profile_update)
 
 PROFILE_TOOL_SPECS = [
@@ -22,7 +21,8 @@ PROFILE_TOOL_SPECS = [
                 "מה נדחה ולמה (rejected), מה עוד חסר (missing) ואת השדה הבא לשאול עליו (next_field). "
                 "שלח רק שדות שהמשתמש אמר במפורש. risk_confirmed=true רק אם המשתמש אישר במפורש את רמת הסיכון. "
                 "אם המשתמש אמר שהוא לא יודע, שלח את שם השדה ב-unknown_fields. אם אמר שאין לו, שלח אותו ב-none_fields. "
-                "אל תמציא מספר או 0 בעצמך. הכנסת בן/בת הזוג נשאלת רק אם marital_status הוא נשוי או ידוע בציבור. "
+                "אל תמציא מספר או 0 בעצמך. הכנסת בן/בת הזוג נשאלת רק אם marital_status הוא נשוי. "
+                "מספר ילדים (children_count) נשאל רק אם marital_status אינו רווק. "
                 "אם המשתמש אמר שבן/בת הזוג לא עובד/ת או בלי הכנסה, שלח spouse_monthly_net_income ב-none_fields. "
                 "אם המשתמש נקב בשנת יעד (למשל 2029), שלח target_year ולא investment_horizon_years: הקוד מחשב את האופק "
                 "בשנים מול התאריך של היום. אל תחשב שנים בעצמך."
@@ -48,9 +48,14 @@ PROFILE_TOOL_SPECS = [
                     "marital_status": {"type": "string", "enum": list(MARITAL_OPTIONS)},
                     "spouse_monthly_net_income": {
                         "type": "number",
-                        "description": "הכנסה נטו חודשית של בן/בת הזוג בשקלים, לא שלילית. רק לנשוי או ידוע בציבור",
+                        "description": "הכנסה נטו חודשית של בן/בת הזוג בשקלים, לא שלילית. רק לנשוי",
                     },
-                    "employment_status": {"type": "string", "enum": list(EMPLOYMENT_OPTIONS)},
+                    "children_count": {"type": "integer", "description": f"מספר ילדים, 0 עד {MAX_CHILDREN}. רק למי שלא רווק"},
+                    "employment_status": {
+                        "type": "array", "items": {"type": "string", "enum": list(EMPLOYMENT_OPTIONS)},
+                        "description": "כל המצבים התעסוקתיים יחד, אחד או יותר (למשל גם שכיר/ה וגם סטודנט/ית). "
+                                       "הרשימה מחליפה את הקודמת, ולכן שלח גם מצבים קיימים שעדיין נכונים",
+                    },
                     "monthly_net_income": {"type": "number", "description": "הכנסה נטו חודשית בשקלים, לא שלילית"},
                     "monthly_expenses": {"type": "number", "description": "הוצאות חודשיות בשקלים, לא שליליות"},
                     "liquid_savings": {"type": "number", "description": "כסף נזיל וחסכונות בבנק בשקלים, לא שלילי"},
@@ -315,7 +320,7 @@ def run_tool(name: str, args: dict, store, user_id: int, profile: InvestorProfil
                 amount = profile.monthly_deposit
             if amount is None:
                 return {"error": "לא צוין סכום, ובפרופיל אין הפקדה חודשית"}
-            already = emergency_deposited(store.list_salary_events(user_id, limit=ALL_HISTORY))
+            already = emergency_deposited(store.list_new_reports(user_id))
             result = allocate_monthly(profile, float(amount), today, already,
                                       approved_adjustments(store, user_id)).model_dump(mode="json")
             if percent_reason:

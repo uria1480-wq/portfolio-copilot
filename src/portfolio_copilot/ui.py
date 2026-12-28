@@ -339,7 +339,7 @@ def intake_progress_html(profile: InvestorProfile) -> str:
     if not profile.risk_confirmed:  # missing_fields מדלג על האישור כל עוד אין רמת סיכון
         missing.add("risk_confirmed")
     if not missing:
-        head = banner_html("✅ הפרופיל מלא ונשמר. אפשר לעבור לשלב הבא: המצב וההצעה.")
+        head = banner_html("✅ הפרופיל מלא ונשמר. אפשר לעבור לשלב הבא: מצב והצעה.")
         status = '<span class="pc-chip pc-chip-ok">הושלם</span>'
     else:
         head = ""

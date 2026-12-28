@@ -15,6 +15,7 @@ SECTIONS = [
     ("עליך", [
         ("age", "גיל", "int"),
         ("marital_status", "מצב משפחתי", "text"),
+        ("children_count", "מספר ילדים", "int"),
         ("employment_status", "מצב תעסוקתי", "list"),
     ]),
     ("תזרים חודשי", [
@@ -93,6 +94,8 @@ def build_situation(profile: InvestorProfile, history: list[dict] | None = None)
         rows = []
         for key, label, kind in fields:
             if key == "spouse_monthly_net_income" and not profile.is_partnered():
+                continue
+            if key == "children_count" and not profile.asks_children():
                 continue
             value = getattr(profile, key)
             if value is not None:

@@ -143,7 +143,10 @@ def test_intake_progress_card():
     assert "הכנסת בן/בת זוג" not in empty
     assert "הכנסת בן/בת זוג" not in intake_progress_html(InvestorProfile(marital_status="גרוש"))
     married = intake_progress_html(InvestorProfile(marital_status="נשוי"))
-    assert "◯ הכנסת בן/בת זוג" in married and "✓ מצב משפחתי" in married and "חסרים 15" in married
+    assert "◯ הכנסת בן/בת זוג" in married and "✓ מצב משפחתי" in married and "חסרים 16" in married
+    # מספר ילדים מופיע לכל מי שלא רווק
+    assert "◯ מספר ילדים" in married and "מספר ילדים" not in empty
+    assert "מספר ילדים" not in intake_progress_html(InvestorProfile(marital_status="רווק"))
     for label in ("מצב משפחתי", "מצב תעסוקתי", "הכנסה נטו חודשית", "הוצאות חודשיות", "כסף נזיל", "החזרי חובות",
                   "יתרת פנסיה", "יתרת השתלמות", "נכסים אחרים", "יעד"):
         assert f"◯ {label}" in empty

@@ -125,7 +125,7 @@ class PercentDefault(BaseModel):
 
 def default_savings_percent(profile: InvestorProfile) -> PercentDefault:
     """ברירת המחדל לאחוז ההשקעה החודשי מהראיון, עד ספרה עשרונית אחת.
-    נשוי/ידוע בציבור עם הכנסת בן/בת זוג ידועה: monthly_deposit / (monthly_net_income + spouse_monthly_net_income).
+    נשוי/ה עם הכנסת בן/בת זוג ידועה: monthly_deposit / (monthly_net_income + spouse_monthly_net_income).
     אחרת: monthly_deposit / monthly_net_income. ריק (עם הסבר) אם חסר נתון, הנטו 0 או שהתוצאה מעל 100%."""
     deposit, net = profile.monthly_deposit, profile.monthly_net_income
     combined = profile.is_partnered() and profile.spouse_monthly_net_income is not None

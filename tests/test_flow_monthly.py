@@ -168,7 +168,7 @@ def test_partner_pension_and_study_fields_only_for_partnered():
     demo, _ = appmod.build_demo(store, uid)
     assert not any(component(demo, label).visible for label in PARTNER_LABELS)
     assert not any(u["visible"] for u in appmod.make_monthly_defaults_handler(store, uid)()[2:])
-    store.save_profile(uid, complete_profile(marital_status="ידוע בציבור", spouse_monthly_net_income=15000))
+    store.save_profile(uid, complete_profile(marital_status="נשוי", spouse_monthly_net_income=15000))
     demo, _ = appmod.build_demo(store, uid)
     assert all(component(demo, label).visible for label in PARTNER_LABELS)
     assert all(u["visible"] for u in appmod.make_monthly_defaults_handler(store, uid)()[2:])

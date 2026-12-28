@@ -13,7 +13,7 @@ from portfolio_copilot.intake import (FORM_FIELDS, GOAL_CHOICES, MAX_FREE_TEXT, 
                                       details_warnings, form_values, texts_for_llm)
 from portfolio_copilot.monthly import default_savings_percent, emergency_deposited, monthly_report
 from portfolio_copilot.proposal import build_proposal
-from portfolio_copilot.schemas import (EMPLOYMENT_OPTIONS, MARITAL_OPTIONS, MAX_LIFE_STAGE_TEXT, 
+from portfolio_copilot.schemas import (CHILDREN_STATUSES, EMPLOYMENT_OPTIONS, MARITAL_OPTIONS, MAX_LIFE_STAGE_TEXT, 
                                        PARTNERED_STATUSES, UNKNOWN_ALLOWED, InvestorProfile)
 from portfolio_copilot.situation import load_situation
 from portfolio_copilot.ui import (CSS, PROFILE_FIELD_LABELS, adjustments_html, banner_html, details_html,
@@ -318,6 +318,7 @@ def build_intake_form(profile: InvestorProfile) -> dict:
     with gr.Row():
         number("age", "גיל")
         fields["marital_status"] = gr.Radio(list(MARITAL_OPTIONS), label="מצב משפחתי", value=v["marital_status"])
+        number("children_count", "מספר ילדים", info="0 אם אין", visible=profile.asks_children())
     fields["life_stage_text"] = gr.Textbox(
         label="באיזה שלב בחיים אתם נמצאים?", value=v["life_stage_text"], lines=2, max_length=MAX_LIFE_STAGE_TEXT,
         placeholder="למשל: סטודנט, או: הורים לשניים, ואני חוזרת ללימודים אחרי עשר שנות עבודה", rtl=True)
@@ -462,8 +463,10 @@ def build_demo(store: Store, user_id: int):
         # --- חיווט ---
         form_inputs = [form[f] for f in FORM_FIELDS]
         profile_views = [profile_state, intake_panel, profile_display, stages_display]
-        form["marital_status"].change(fn=lambda status: gr.update(visible=status in PARTNERED_STATUSES),
-                                      inputs=form["marital_status"], outputs=form["spouse_monthly_net_income"])
+        form["marital_status"].change(fn=lambda status: (gr.update(visible=status in PARTNERED_STATUSES),
+                                                         gr.update(visible=status in CHILDREN_STATUSES)),
+                                      inputs=form["marital_status"],
+                                      outputs=[form["spouse_monthly_net_income"], form["children_count"]])
         # קודם שמירה מיידית בקוד, ורק אחריה (אם נכתב טקסט חופשי) הקריאה ל-LLM
         form_save_btn.click(fn=make_form_handler(store, user_id), inputs=[*form_inputs, free_text_in],
                             outputs=[form_status, pending_texts, *profile_views]).then(

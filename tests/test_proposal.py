@@ -85,7 +85,7 @@ def test_emergency_three_months_for_salaried_with_earning_spouse():
 
 @pytest.mark.parametrize("extra", [
     dict(marital_status="נשוי", spouse_monthly_net_income=0),
-    dict(marital_status="ידוע בציבור", spouse_monthly_net_income=None),
+    dict(marital_status="נשוי", spouse_monthly_net_income=None),
     dict(marital_status="נשוי", spouse_monthly_net_income=9000, employment_status="עצמאי/ת"),
     dict(marital_status="גרוש", spouse_monthly_net_income=9000),
 ])
@@ -358,9 +358,8 @@ def test_default_savings_percent(deposit, net, expected):
     assert d.explanation.startswith("השדה ריק") == (expected is None)
 
 
-@pytest.mark.parametrize("status", ["נשוי", "ידוע בציבור"])
-def test_default_percent_partnered_with_spouse_income_uses_combined_net(status):
-    d = default_savings_percent(InvestorProfile(marital_status=status, monthly_deposit=3000,
+def test_default_percent_partnered_with_spouse_income_uses_combined_net():
+    d = default_savings_percent(InvestorProfile(marital_status="נשוי", monthly_deposit=3000,
                                                 monthly_net_income=12000, spouse_monthly_net_income=8000))
     assert d.value == 15.0  # 3,000 / 20,000
     assert "נטו משותף של ₪20,000" in d.explanation
@@ -436,7 +435,7 @@ def test_emergency_deposited_sums_history_and_ignores_old_records():
 
 # ---------- נשואים / בזוגיות (משימה 5) ----------
 def test_partner_fields_only_for_partnered():
-    assert person(marital_status="נשוי").is_partnered() and person(marital_status="ידוע בציבור").is_partnered()
+    assert person(marital_status="נשוי").is_partnered()
     for status in ("רווק", "גרוש", "אלמן", None):
         assert not person(marital_status=status).is_partnered()
 

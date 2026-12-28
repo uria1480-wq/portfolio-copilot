@@ -262,6 +262,7 @@ def stages_html(done: dict) -> str:
 PROFILE_FIELD_LABELS = {
     "age": "גיל או שלב בחיים",
     "marital_status": "מצב משפחתי",
+    "children_count": "מספר ילדים",
     "spouse_monthly_net_income": "הכנסת בן/בת זוג",
     "employment_status": "מצב תעסוקתי",
     "monthly_net_income": "הכנסה נטו חודשית",
@@ -294,7 +295,8 @@ def intake_progress_html(profile: InvestorProfile) -> str:
         f'<span class="pc-chip {"pc-chip-wait" if key in missing else "pc-chip-ok"}">'
         f'{"◯" if key in missing else "✓"} {esc(label)}</span>'
         for key, label in PROFILE_FIELD_LABELS.items()
-        if key != "spouse_monthly_net_income" or profile.is_partnered())
+        if (key != "spouse_monthly_net_income" or profile.is_partnered())
+        and (key != "children_count" or profile.asks_children()))
     return head + ('<div class="pc-card"><div class="pc-card-head"><h3>התקדמות ההיכרות</h3>' + status + "</div>"
                    f'<div class="pc-chips">{chips}</div></div>')
 

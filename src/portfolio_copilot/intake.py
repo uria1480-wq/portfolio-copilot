@@ -16,20 +16,21 @@ from typing import List, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
-from portfolio_copilot.schemas import (EMPLOYMENT_OPTIONS, GOAL_NONE_TEXT, LIFE_STAGES, MAX_GOALS, MAX_INCOME_SOURCES,
-                                       MAX_LIFE_NOTE_LENGTH, MAX_LIFE_NOTES, MAX_LIFE_STAGE_TEXT,
+from portfolio_copilot.schemas import (CHILDREN_STATUSES, EMPLOYMENT_OPTIONS, GOAL_NONE_TEXT, LIFE_STAGES, MAX_GOALS,
+                                       MAX_INCOME_SOURCES, MAX_LIFE_NOTE_LENGTH, MAX_LIFE_NOTES, MAX_LIFE_STAGE_TEXT,
                                        NOT_WORKING, PARTNERED_STATUSES, UNKNOWN_ALLOWED, Goal, IncomeSource,
                                        InvestorProfile, apply_life_note, apply_profile_update, employment_conflict,
                                        format_money, normalize_note)
 
 # ---------- 1. הטופס (קוד בלבד) ----------
 # השדות בטופס, לפי סדר ההצגה. unknown_fields: מה שסומן ב"אני לא יודע/ת"
-FORM_FIELDS = ("age", "life_stage_text", "marital_status", "spouse_monthly_net_income", "employment_status", "monthly_net_income",
-               "monthly_expenses", "monthly_deposit", "liquid_savings", "monthly_debt_payments", "pension_balance",
+FORM_FIELDS = ("age", "life_stage_text", "marital_status", "children_count", "spouse_monthly_net_income",
+               "employment_status", "monthly_net_income", "monthly_expenses", "monthly_deposit", "liquid_savings", "monthly_debt_payments", "pension_balance",
                "study_fund_balance", "other_assets", "investment_goal", "investment_horizon_years",
                "recommended_risk_level", "unknown_fields")
 MAX_FREE_TEXT = 1500
 REQUIRED = "צריך למלא"
+REQUIRED_CHILDREN = "צריך למלא (0 אם אין)"
 REQUIRED_OR_UNKNOWN = "צריך למלא (0 אם אין), או לסמן \"לא יודע/ת\""
 
 
@@ -67,6 +68,8 @@ def apply_form(current: InvestorProfile, values: dict, today: date | None = None
     values = {k: values.get(k) for k in FORM_FIELDS}
     unknown = [f for f in (values.pop("unknown_fields") or [])]
     stage_text = normalize_note(values.pop("life_stage_text") or "")[:MAX_LIFE_STAGE_TEXT] or None  # לא חובה
+    if values["marital_status"] not in CHILDREN_STATUSES:
+        values["children_count"] = None
     if values["marital_status"] not in PARTNERED_STATUSES:
         values["spouse_monthly_net_income"] = None
         unknown = [f for f in unknown if f != "spouse_monthly_net_income"]
@@ -76,6 +79,10 @@ def apply_form(current: InvestorProfile, values: dict, today: date | None = None
         if not _is_empty(value) or field in unknown:
             continue
         if field == "spouse_monthly_net_income" and values["marital_status"] not in PARTNERED_STATUSES:
+            continue
+        if field == "children_count":
+            if values["marital_status"] in CHILDREN_STATUSES:
+                errors[field] = REQUIRED_CHILDREN
             continue
         errors[field] = REQUIRED_OR_UNKNOWN if field in UNKNOWN_ALLOWED else REQUIRED
 

@@ -7,7 +7,7 @@
 ## 2. מודולים (מצב נוכחי)
 | מודול | מה הוא עושה | ממי הוא מקבל | מי משתמש בו | LLM? |
 | --- | --- | --- | --- | --- |
-| `schemas.py` | פרופיל המשקיע (Pydantic): שדות, אימות כל ערך, עדכון בטוח (`apply_profile_update`), "לא יודע"/"אין", אופק משנת יעד, מה חסר בראיון, `is_partnered()`, ועיצוב סכום (`format_money`). `life_notes` (עד 5 הערות, עד 140 תווים, בלי כפילויות) ו-`apply_life_note` | ערכים מהכלים `update_profile` ו-`add_life_note` | כל המודולים | לא |
+| `schemas.py` | פרופיל המשקיע (Pydantic): שדות, אימות כל ערך, עדכון בטוח (`apply_profile_update`), "לא יודע"/"אין", אופק משנת יעד, מה חסר בראיון, `is_partnered()`, `asks_children()` (מספר ילדים למי שלא רווק), ועיצוב סכום (`format_money`). `life_notes` (עד 5 הערות, עד 140 תווים, בלי כפילויות) ו-`apply_life_note` | ערכים מהכלים `update_profile` ו-`add_life_note` | כל המודולים | לא |
 | `db.py` | SQLite: משתמשים, פרופיל (JSON), תלושים שהועלו, היסטוריית דיווחים חודשיים, וערכים לפי מפתח (`set_state`/`get_state`/`delete_state`, טבלת `state`: ההתאמה המאושרת) | פרופיל, תלוש, דיווח והתאמה מאושרת מ-`app.py` ומהסוכן | `app.py`, `agent.py`, `agent_tools.py` ו-`adjustments.py` (דרך ה-Store שמועבר אליהם) | לא |
 | `restrictions.py` | חמשת סוגי הנכסים והתחליפים. "אל תקנה X": זיהוי סוג נכס או קבוצה ("מניות", "אג"ח") מטקסט, והעברת החלק האסור לתחליף (`apply_restrictions`). לאן הולכת קרן החירום | פרופיל (`no_buy_symbols`), טקסט מהכלי | `proposal.py`, `monthly.py`, `agent_tools.py` | לא |
 | `proposal.py` | "קבל הצעה" (`build_proposal`): קרן חירום, חובות, תמהיל בסוגי נכסים (כולל החלת ההגבלות), מסלול פנסיה והשתלמות | פרופיל | `app.py`, `agent_tools.py`, `monthly.py`, `adjustments.py`, `ui.py` | לא (חוקים בקוד) |

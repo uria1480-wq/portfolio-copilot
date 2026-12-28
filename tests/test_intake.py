@@ -23,7 +23,7 @@ from portfolio_copilot.proposal import emergency_target_months
 from portfolio_copilot.schemas import InvestorProfile
 
 THREE = ["שכיר/ה", "עצמאי/ת", "סטודנט/ית"]
-FORM = dict(age=25, life_stage_text=None, marital_status="רווק", spouse_monthly_net_income=None, employment_status=["סטודנט/ית", "שכיר/ה"],
+FORM = dict(age=25, life_stage_text=None, marital_status="רווק", children_count=None, spouse_monthly_net_income=None, employment_status=["סטודנט/ית", "שכיר/ה"],
             monthly_net_income=6000, monthly_expenses=4000, monthly_deposit=800, liquid_savings=20000,
             monthly_debt_payments=0, pension_balance=None, study_fund_balance=0, other_assets=0,
             investment_goal="קניית דירה", investment_horizon_years=8, recommended_risk_level="מאוזן",
@@ -72,9 +72,39 @@ def test_errors_are_reported_together_and_nothing_is_saved():
 
 def test_spouse_income_only_for_partnered():
     _, errors = apply_form(InvestorProfile(), {**FORM, "marital_status": "נשוי"})
-    assert list(errors) == ["spouse_monthly_net_income"]
-    assert filled(marital_status="נשוי", spouse_monthly_net_income=9000).spouse_monthly_net_income == 9000
+    assert set(errors) == {"spouse_monthly_net_income", "children_count"}
+    assert filled(marital_status="נשוי", children_count=0, spouse_monthly_net_income=9000).spouse_monthly_net_income == 9000
     assert filled(spouse_monthly_net_income=9000).spouse_monthly_net_income is None  # שדה מוסתר לא נספר
+
+
+@pytest.mark.parametrize("status", ["נשוי", "גרוש", "אלמן"])
+def test_children_are_required_unless_single(status):
+    answers = {**FORM, "marital_status": status, "spouse_monthly_net_income": 0}
+    _, errors = apply_form(InvestorProfile(), answers)
+    assert errors == {"children_count": "צריך למלא (0 אם אין)"}
+    for typed, saved in (("0", 0), ("2", 2)):  # תיבת טקסט, ו-0 הוא תשובה
+        p, errors = apply_form(InvestorProfile(), {**answers, "children_count": typed})
+        assert errors == {} and p.children_count == saved and p.missing_fields() == []
+
+
+@pytest.mark.parametrize("bad", ["-1", "1.5", "21", "שניים"])
+def test_bad_children_count_is_rejected(bad):
+    _, errors = apply_form(InvestorProfile(), {**FORM, "marital_status": "גרוש", "children_count": bad})
+    assert list(errors) == ["children_count"]
+
+
+def test_back_to_single_clears_the_children():
+    divorced = filled(marital_status="גרוש", children_count=2)
+    p, errors = apply_form(divorced, {**FORM, "children_count": "2"})  # התיבה מוסתרת, אבל הערך נשאר בה
+    assert errors == {} and p.children_count is None
+
+
+def test_children_box_is_shown_unless_single():
+    import gradio as gr
+    with gr.Blocks():
+        shown = {s: appmod.build_intake_form(InvestorProfile(marital_status=s))["children_count"].visible
+                 for s in (None, "רווק", "נשוי", "גרוש", "אלמן")}
+    assert shown == {None: False, "רווק": False, "נשוי": True, "גרוש": True, "אלמן": True}
 
 
 def test_resubmit_clears_old_answers_but_keeps_what_is_not_in_the_form():
@@ -167,7 +197,7 @@ def test_approved_details_update_profile_but_not_form_amounts():
 
 
 def test_emergency_rule_with_several_statuses():
-    couple = dict(marital_status="נשוי", spouse_monthly_net_income=9000)
+    couple = dict(marital_status="נשוי", children_count=0, spouse_monthly_net_income=9000)
     assert emergency_target_months(filled(**couple)) == 3                             # שכיר/ה + סטודנט/ית
     assert emergency_target_months(filled(**couple, employment_status=THREE)) == 6    # יש גם עסק
 
@@ -179,6 +209,12 @@ def test_old_profile_with_single_status_loads():
         s.conn.execute("INSERT INTO profiles (user_id, data_json, updated_at) VALUES (?, ?, ?)",
                        (uid, '{"age": 40, "employment_status": "שכיר/ה"}', "2026-01-01"))
     assert s.load_profile(uid).employment_status == ["שכיר/ה"]
+
+
+def test_old_common_law_profile_loads_as_married():
+    p = InvestorProfile.model_validate_json('{"marital_status": "ידוע בציבור", "spouse_monthly_net_income": 9000}')
+    assert p.marital_status == "נשוי" and p.is_partnered() and p.spouse_monthly_net_income == 9000
+    assert "children_count" in p.missing_fields()
 
 
 def test_agent_tool_accepts_several_statuses():

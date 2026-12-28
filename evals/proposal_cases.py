@@ -74,7 +74,7 @@ CASES = [
     Case("נשוי, בן/בת זוג בלי הכנסה: 6 חודשים", dict(marital_status="נשוי", spouse_monthly_net_income=0,
                                                     liquid_savings=20000), dict(
         emergency_months=6, shortfall=40000, months_to_fill=14)),
-    Case("ידועה בציבור עצמאית, בן זוג מרוויח: 6 חודשים", dict(marital_status="ידוע בציבור",
+    Case("נשואה עצמאית, בן זוג מרוויח: 6 חודשים", dict(marital_status="נשוי",
                                                            employment_status="עצמאי/ת",
                                                            spouse_monthly_net_income=12000), dict(
         emergency_months=6, shortfall=0)),

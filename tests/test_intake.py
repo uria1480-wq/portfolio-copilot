@@ -235,7 +235,7 @@ def test_form_journey_with_approval(monkeypatch):
 
     status, texts, profile, *_ = submit(store, uid, free=TEXT, life_stage_text="סטודנט עם עסק")
     assert texts == {"שלב בחיים": "סטודנט עם עסק", "הערות": TEXT} and fake.calls == [] and store.load_profile(uid) == profile  # נשמר לפני ה-LLM
-    assert appmod.stage_flags(store, uid)["intake"]
+    assert not store.load_profile(uid).missing_fields()
 
     _, html, pending, _ = appmod.make_details_handler(store, uid)(texts)
     assert "כך הבנתי" in html and "תיקון מחשבים" in html and store.load_profile(uid).income_sources == []

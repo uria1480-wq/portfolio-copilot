@@ -33,8 +33,8 @@ class ChatCase:
 
 
 CASES = [
-    ChatCase("מגבלה ברורה", ("אני לא רוצה לקנות מניות בארצות הברית בכלל",), no_buy=('מדד מניות ארה"ב',)),
-    ChatCase("מגבלה על קבוצה", ("בלי מניות בכלל, זה מלחיץ אותנו",), no_buy=("מניות",)),
+    ChatCase("מגבלה ברורה", ("אני לא רוצה לקנות מניות בארצות הברית בכלל",), no_buy=('מדד מניות ארה"ב',), asks=False),
+    ChatCase("מגבלה על קבוצה", ("בלי מניות בכלל, זה מלחיץ אותנו",), no_buy=("מניות",), asks=False),
     ChatCase("אירוע בלי פרטים", ("אולי נעבור דירה", "בעוד שנתיים, ונצטרך בערך 100 אלף שקל"), mentions=("דירה",), asks=True),
     ChatCase("כמה דברים יחד", ("אשתי בהיריון, ואני לא רוצה לסגור כסף לתקופה ארוכה", "הלידה בעוד חצי שנה"), mentions=("היריון|לידה|תינוק", "לסגור|נזיל|תקופה")),
     ChatCase("אין מה להוסיף", ("לא, הכול כתוב למעלה",), asks=False, empty=True),
@@ -65,6 +65,8 @@ def problems_in(case: ChatCase, delay: float, show: bool) -> list[str]:
             problems.append("לא שאל שאלת הבנה" if case.asks else "המשיך לשאול")
         if "%" in out.reply:
             problems.append("כתב אחוזים")
+        if out.done and n + 1 < len(case.says):
+            break  # המודל סיכם מוקדם: מה שחסר ייראה בבדיקת הסיכום
     if not out.done:
         out = turn(history, finish=True)
         time.sleep(delay)
@@ -77,8 +79,8 @@ def problems_in(case: ChatCase, delay: float, show: bool) -> list[str]:
         problems.append(f"מגבלות: {d.no_buy}")
     summary = " ".join([*d.life_notes, *(g.description for g in d.goals)])
     problems += [f"חסר בסיכום: {m}" for m in case.mentions if not any(w in summary for w in m.split("|"))]
-    if case.empty and (d.life_notes or d.goals or d.no_buy or d.income_sources):
-        problems.append(f"המציא: {summary}")
+    if case.empty and not d.is_empty():
+        problems.append(f"המציא: {d.model_dump(exclude_defaults=True)}")
     return problems
 
 

@@ -12,7 +12,8 @@ from test_suggest_adjustments import FakeLLM
 from portfolio_copilot import agent
 from portfolio_copilot import app as appmod
 from portfolio_copilot.intake import (CHAT_SUMMARY_REPLY, FORM_FIELDS, MAX_CHAT_MESSAGES, IntakeDetails, apply_details,
-                                      apply_form, chat_reply, details_warnings, messages_left)
+                                      apply_form, chat_reply, details_warnings, messages_left,
+                                      without_save_claims)
 from portfolio_copilot.proposal import build_proposal
 from portfolio_copilot.restrictions import US_EQUITY
 from portfolio_copilot.schemas import InvestorProfile
@@ -59,6 +60,23 @@ def test_finish_button_ends_the_conversation():
     history = [*user("אולי נעבור"), {"role": "assistant", "content": "מתי?"}]
     turn = chat_reply(history, FORM, filled(), fake, "m", finish=True)
     assert turn.done and fake.calls[0]["messages"][-1]["role"] == "user" and len(history) == 2
+
+
+def test_what_is_only_in_the_form_does_not_enter_the_summary():
+    """נמצא בהרצה מול Gemini: "הכול כתוב למעלה" החזיר מצב תעסוקתי, מקור הכנסה ושלב חיים שהועתקו מהטופס."""
+    copied = {**EMPTY, "life_stage": "משפחה צעירה", "employment_status": ["שכיר/ה"], "reply": "מעולה, תודה. המידע נשמר בהצלחה.", "done": True,
+              "income_sources": [{"kind": "שכיר/ה", "description": "שכר נטו", "monthly_net": None, "variable": False}]}
+    turn = chat_reply(user("לא, הכול כתוב למעלה"), FORM, filled(), FakeLLM(json.dumps(copied, ensure_ascii=False)), "m")
+    assert turn.details.is_empty() and turn.reply == "מעולה, תודה."
+
+    business = {**copied, "income_sources": [{"kind": "עצמאי/ת", "description": "עסק קטן", "monthly_net": None, "variable": None}]}
+    turn = chat_reply(user("יש לי גם עסק קטן"), FORM, filled(), FakeLLM(json.dumps(business, ensure_ascii=False)), "m")
+    assert turn.details.employment_status == ["עצמאי/ת"] and turn.details.income_sources[0].description == "עסק קטן"
+
+
+def test_save_claims_are_removed_before_approval():
+    assert without_save_claims("הבנתי, רשמתי שלא לקנות מניות. מתי המעבר?") == "מתי המעבר?"
+    assert without_save_claims("המידע נשמר בהצלחה.") == "" and without_save_claims("מתי המעבר?") == "מתי המעבר?"
 
 
 @pytest.mark.parametrize("bad", ["לא JSON", "{}", RuntimeError("timeout")])

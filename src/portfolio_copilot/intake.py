@@ -169,9 +169,7 @@ class IntakeDetails(BaseModel):
                     or self.no_buy)
 
 
-_FIELDS_DOC = f"""- life_stage: השלב הקרוב ביותר מתוך: {', '.join(LIFE_STAGES)}. null אם לא נכתב, או שאף אחד לא מתאים.
-  מה שהסיווג לא תופס (למשל סטודנט שהוא גם הורה, או פנסיונר שמפרנס ילדים) כתוב ב-life_notes.
-- goals: רק אם יש יותר מיעד אחד. לכל יעד description קצר, ו-years: בעוד כמה שנים, רק אם נכתב. אחרת null.
+_FIELDS_DOC = f"""- goals: רק אם יש יותר מיעד אחד. לכל יעד description קצר, ו-years: בעוד כמה שנים, רק אם נכתב. אחרת null.
 - employment_status: כל המצבים התעסוקתיים שהמשתמש תיאר על עצמו, מתוך: {', '.join(EMPLOYMENT_OPTIONS)}.
   אפשר כמה יחד. אל תבחר "עיקרי" ואל תאחד. למשל, סטודנט שעובד במשרת סטודנט ויש לו עסק קטן הוא
   סטודנט/ית וגם שכיר/ה וגם עצמאי/ת.
@@ -189,6 +187,8 @@ DETAILS_PROMPT = f"""אתה קורא את מה שמשתמש כתב במילים 
 תשובה פשוטה נשארת פשוטה: אם אין מה להוסיף, השאר את השדה ריק. תשובה מורכבת מפרקים לפרטים בלי לאבד אף אחד מהם.
 
 השדות:
+- life_stage: השלב הקרוב ביותר מתוך: {', '.join(LIFE_STAGES)}. null אם לא נכתב, או שאף אחד לא מתאים.
+  מה שהסיווג לא תופס (למשל סטודנט שהוא גם הורה, או פנסיונר שמפרנס ילדים) כתוב ב-life_notes.
 {_FIELDS_DOC}
 - question: שאלת הבהרה אחת, רק אם משהו בטקסט סותר את התיבות או לא ברור. אחרת null.
 
@@ -264,6 +264,7 @@ def extract_details(texts: dict[str, str], profile: InvestorProfile, client, mod
 # ---------- הצ'אט שבסוף הטופס (LLM, שיחה מרובת תורות) ----------
 MAX_CHAT_MESSAGES = 10  # הודעות של המשתמש בשיחה אחת
 CHAT_SUMMARY_REPLY = "תודה. זה מה שהבנתי מהשיחה. בדוק את הסיכום ואשר אותו."
+CHAT_NOTHING_REPLY = "תודה. אין פרטים חדשים להוסיף."
 
 
 class ChatTurn(BaseModel):
@@ -279,16 +280,17 @@ CHAT_PROMPT = f"""אתה מנהל שיחה קצרה בעברית בסוף טופ
 השיחה:
 - מה שהמשתמש מילא בתיבות נמצא ב-<form_data>. אל תשאל על מה שכבר כתוב שם.
 - שאל שאלת הבנה אחת בכל פעם, רק אם התשובה תשנה את ההבנה של המצב: מתי, כמה כסף, האם זה קבוע, מה בדיוק לא לקנות.
-  כשהכול ברור, אל תשאל עוד: done=true.
+  אל תשאל שאלות כלליות כמו "האם יש עוד משהו?" או "האם יש אירועים נוספים?". כשמה שהמשתמש אמר ברור: done=true.
+  המשתמש רואה סיכום ויכול להוסיף אליו, ולכן אין צורך לברר אם יש עוד דברים.
 - אם המשתמש אומר שאין לו מה להוסיף או שהוא לא יודע, קבל את זה ואל תלחץ.
 - אם המשתמש מתקן אותך אחרי סיכום, עדכן את כל השדות לפי התיקון.
 - אל תיתן המלצות, אחוזים או סכומים להשקעה, ואל תחשב. שאלות על ההצעה: הפנה למסך "שאל את הסוכן".
-- אל תגיד ששמרת משהו. השמירה היא רק אחרי שהמשתמש מאשר את הסיכום.
+- אל תגיד ששמרת, רשמת או עדכנת משהו. השמירה היא רק אחרי שהמשתמש מאשר את הסיכום.
 
 התשובה היא JSON:
 - reply: מה להציג למשתמש, עד שני משפטים קצרים.
 - done: true כשהכול ברור או כשאין מה להוסיף, אחרת false.
-- שאר השדות: כל מה שהבנת מכל השיחה עד עכשיו, ולא רק מההודעה האחרונה:
+- שאר השדות: כל מה שהמשתמש אמר בשיחה עד עכשיו, ולא רק בהודעה האחרונה. אל תעתיק לכאן את מה שיש ב-<form_data>:
 {_FIELDS_DOC}
 
 כללים:
@@ -298,13 +300,36 @@ CHAT_PROMPT = f"""אתה מנהל שיחה קצרה בעברית בסוף טופ
 """
 CHAT_LAST_TURN = "\nזו ההודעה האחרונה בשיחה: אל תשאל עוד. done=true, ומלא את כל השדות לפי מה שנאמר."
 
+# שלב החיים לא נשאל בצ'אט: יש לו תיבה, ובסט ההערכה המודל ניחש אותו מהטופס
+NOT_IN_CHAT = ("question", "life_stage")
 CHAT_SCHEMA = {
     "type": "object",
     "properties": {"reply": {"type": "string"}, "done": {"type": "boolean"},
-                   **{k: v for k, v in DETAILS_SCHEMA["properties"].items() if k != "question"}},
-    "required": ["reply", "done", *(k for k in DETAILS_SCHEMA["required"] if k != "question")],
+                   **{k: v for k, v in DETAILS_SCHEMA["properties"].items() if k not in NOT_IN_CHAT}},
+    "required": ["reply", "done", *(k for k in DETAILS_SCHEMA["required"] if k not in NOT_IN_CHAT)],
 }
 CHAT_FORMAT = {"type": "json_schema", "json_schema": {"name": "intake_chat", "schema": CHAT_SCHEMA}}
+
+
+# "המידע נשמר בהצלחה" נכתב בסט ההערכה לפני שהמשתמש אישר. משפט כזה נמחק מהתשובה
+SAVE_CLAIM = re.compile(r"רשמתי|שמרתי|עדכנתי|נשמר|נרשם|נרשמ|עודכן|עודכנ")
+CHAT_CONTINUE_REPLY = "הבנתי. אפשר להמשיך, או ללחוץ \"סיימתי, סכם\"."
+
+
+def without_save_claims(reply: str) -> str:
+    return " ".join(s for s in re.split(r"(?<=[.!?])\s+", reply.strip()) if not SAVE_CLAIM.search(s))
+
+
+def only_from_chat(details: IntakeDetails, said: str, values: dict) -> IntakeDetails:
+    """מוריד מה שהמודל העתיק מהטופס: מצב תעסוקתי שכבר מסומן, ומקור הכנסה שהמשתמש לא תיאר בשיחה."""
+    def described(source: IncomeSource) -> bool:
+        return source.monthly_net is not None or any(
+            word in said for word in re.findall(r"[א-תa-zA-Z]{3,}", source.description or ""))
+
+    ticked = values.get("employment_status") or []
+    return details.model_copy(update={
+        "life_stage": None, "income_sources": [s for s in details.income_sources if described(s)],
+        "employment_status": [o for o in details.employment_status if o not in ticked]})
 
 
 def messages_left(history: list[dict]) -> int:
@@ -333,11 +358,15 @@ def chat_reply(history: list[dict], values: dict, profile: InvestorProfile, clie
             messages=chat_messages(history, values, profile, last), response_format=CHAT_FORMAT)
         data = extract_json(response.choices[0].message.content)
         said = "\n".join(m["content"] for m in history if m["role"] == "user")
-        details = check_details(IntakeDetails.model_validate({**data, "question": None}), said)
-        reply = CHAT_SUMMARY_REPLY if last else str(data.get("reply") or "").strip()
+        details = IntakeDetails.model_validate({**data, "question": None})
+        details = check_details(only_from_chat(details, said, values), said)
+        done = last or data.get("done") is True
+        reply = str(data.get("reply") or "").strip()
         if not reply:
             raise ValueError("אין תשובה")
-        return ChatTurn(reply=reply, done=last or data.get("done") is True, details=details)
+        reply = "" if last else without_save_claims(reply)
+        default = CHAT_CONTINUE_REPLY if not done else CHAT_NOTHING_REPLY if details.is_empty() else CHAT_SUMMARY_REPLY
+        return ChatTurn(reply=reply or default, done=done, details=details)
     except Exception as e:  # noqa: BLE001 - כשל בשיחה לא מפיל את האפליקציה ולא נוגע בטופס
         print(f"[intake] הצ'אט נכשל: {type(e).__name__}: {str(e)[:200]}")
         return None

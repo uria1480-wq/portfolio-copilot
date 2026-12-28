@@ -316,8 +316,22 @@ SAVE_CLAIM = re.compile(r"רשמתי|שמרתי|עדכנתי|נשמר|נרשם|�
 CHAT_CONTINUE_REPLY = "הבנתי. אפשר להמשיך, או ללחוץ \"סיימתי, סכם\"."
 
 
+# "האם יש אירועים נוספים?": בסט ההערכה המודל המשיך לשאול כך אחרי מגבלה ברורה, גם אחרי שיפור ההוראות.
+# שאלה כזו נמחקת, ואם לא נשארה שאלה אחרת השיחה עוברת לסיכום
+OPEN_QUESTION = re.compile(r"(?:(?:האם|אולי) יש.*(?:אירוע|הוצא|מגבל|דבר|משהו|פרט|נושא|שינוי)|(?:עוד|אחר|נוסף|נוספים|נוספות)\s*(?:משהו|דברים|שחשוב|שתרצ)"
+                           r"|(?:משהו|דבר|דברים|מגבלות|פרטים)\s+(?:נוס|אחר)|להוסיף).*\?")
+
+
+def _sentences(text: str) -> list[str]:
+    return re.split(r"(?<=[.!?])\s+", text.strip())
+
+
 def without_save_claims(reply: str) -> str:
-    return " ".join(s for s in re.split(r"(?<=[.!?])\s+", reply.strip()) if not SAVE_CLAIM.search(s))
+    return " ".join(s for s in _sentences(reply) if not SAVE_CLAIM.search(s))
+
+
+def without_open_questions(reply: str) -> str:
+    return " ".join(s for s in _sentences(reply) if not OPEN_QUESTION.search(s))
 
 
 def only_from_chat(details: IntakeDetails, said: str, values: dict) -> IntakeDetails:
@@ -365,6 +379,9 @@ def chat_reply(history: list[dict], values: dict, profile: InvestorProfile, clie
         if not reply:
             raise ValueError("אין תשובה")
         reply = "" if last else without_save_claims(reply)
+        focused = without_open_questions(reply)
+        if focused != reply and not details.is_empty():  # כבר יש מה לסכם, והמודל שאל שאלה כללית
+            reply, done = focused, done or "?" not in focused
         default = CHAT_CONTINUE_REPLY if not done else CHAT_NOTHING_REPLY if details.is_empty() else CHAT_SUMMARY_REPLY
         return ChatTurn(reply=reply or default, done=done, details=details)
     except Exception as e:  # noqa: BLE001 - כשל בשיחה לא מפיל את האפליקציה ולא נוגע בטופס

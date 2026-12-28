@@ -79,6 +79,25 @@ def test_save_claims_are_removed_before_approval():
     assert without_save_claims("המידע נשמר בהצלחה.") == "" and without_save_claims("מתי המעבר?") == "מתי המעבר?"
 
 
+@pytest.mark.parametrize("reply, done, shown", [
+    ("הבנתי, בלי מניות בכלל. האם יש אירועים או הוצאות מיוחדות שצפויים בשנים הקרובות?", True, "הבנתי, בלי מניות בכלל."),
+    ("הבנתי. האם יש עוד אירועים או מגבלות שחשוב שנעדכן?", True, "הבנתי."),
+    ("האם תרצה להוסיף משהו?", True, CHAT_SUMMARY_REPLY),
+    ("בעוד כמה זמן המעבר?", False, "בעוד כמה זמן המעבר?"),
+    ("האם יש תקופה ספציפית שתרצה שהכסף יישאר נגיש בה?", False, "האם יש תקופה ספציפית שתרצה שהכסף יישאר נגיש בה?"),
+    ("מתי המעבר? האם יש משהו נוסף?", False, "מתי המעבר?")])
+def test_open_ended_question_becomes_a_summary(reply, done, shown):
+    """התשובות הראשונות הן מההרצה מול Gemini. שאלה ממוקדת נשארת, שאלה כללית מסיימת."""
+    turn = chat_reply(user("בלי מניות"), FORM, filled(), FakeLLM(json.dumps({**QUESTION, "reply": reply}, ensure_ascii=False)), "m")
+    assert (turn.done, turn.reply) == (done, shown)
+
+
+def test_open_question_is_allowed_while_nothing_was_said_yet():
+    answer = {**EMPTY, "reply": "שלום! האם יש משהו שתרצה להוסיף?", "done": False}
+    turn = chat_reply(user("היי"), FORM, filled(), FakeLLM(json.dumps(answer, ensure_ascii=False)), "m")
+    assert not turn.done and turn.reply == answer["reply"]
+
+
 @pytest.mark.parametrize("bad", ["לא JSON", "{}", RuntimeError("timeout")])
 def test_failed_turn_returns_none(bad):
     assert chat_reply(user("שלום"), FORM, filled(), FakeLLM(bad), "m") is None

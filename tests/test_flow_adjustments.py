@@ -122,7 +122,7 @@ def test_llm_failure_or_no_factor_falls_back_to_base(monkeypatch, content):
     html, pending, fake = suggest(monkeypatch, store, uid, content)
     assert pending is None and NO_ADJUSTMENT_TEXT in html and len(fake.calls) == 1
     assert appmod.make_proposal_handler(store, uid)() == appmod.proposal_html(
-        appmod.build_proposal(store.load_profile(uid)))
+        appmod.build_proposal(appmod.current_profile(store, uid)))
     assert monthly(store, uid)["emergency_amount"] == baseline["emergency_amount"]
 
 

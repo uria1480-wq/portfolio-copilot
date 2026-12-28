@@ -24,7 +24,7 @@
 | `restrictions.py` | 142 | **חדש.** שמות 5 סוגי הנכסים, `SUBSTITUTES`, ניסוחים נפוצים, קבוצות ("מניות", "אג"ח"), `restriction_target`, `apply_restrictions`, `emergency_asset_class` | `proposal.py`, `monthly.py`, `agent_tools.py`, בדיקות: restrictions, proposal | `schemas` בלבד | לא | להשאיר |
 | `monthly.py` | 211 | **חדש.** `allocate_monthly`, `emergency_deposited`, `default_savings_percent`, `monthly_report`, `MonthlyReport`, `history_row` | `app.py`, `agent_tools.py`, `ui.py`, בדיקות: proposal, restrictions, agent_tools | `pydantic`, `proposal` (עזרים `_needs`, `_emergency`, `_mix`, `_split` ועוד), `restrictions`, `schemas` | לא | להשאיר |
 | `schemas.py` | 316 | `InvestorProfile`, `is_partnered()`, `missing_fields()`, ולידציה לכל שדה (`apply_profile_update`), שנת יעד לאופק, `format_money` | כל המודולים, רוב הבדיקות | `pydantic` | לא | להשאיר |
-| `situation.py` | 114 | תמונת המצב ל"המצב שלי": ערך ומקור לכל שדה, תוספות מהדיווחים, מה חסר | `app.py`, בדיקה: situation | `schemas` | לא | להשאיר |
+| `situation.py` | 114 | תמונת המצב ל"המצב וההצעה": ערך ומקור לכל שדה, תוספות מהדיווחים, מה חסר | `app.py`, בדיקה: situation | `schemas` | לא | להשאיר |
 | `ui.py` | 416 | CSS ופונקציות HTML: פרופיל, התקדמות, שלבים, תמונת מצב, הצעה, דיווח חודשי, היסטוריה, `payslip_status_html` (הודעה ואזהרות תלוש) | `app.py`, בדיקות: ui, flow, proposal, situation | `html`, `inspect`, `monthly`, `proposal`, `schemas` | לא | להשאיר. אפשר להוציא את ה-CSS לקובץ נפרד, לא דחוף |
 
 **כיוון התלויות בין שלושת מודולי החישוב:** `restrictions` ← `proposal` ← `monthly`, בלי יבוא מעגלי (נבדק ב-`test_split_modules_depend_one_way`).

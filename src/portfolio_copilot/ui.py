@@ -339,7 +339,7 @@ def intake_progress_html(profile: InvestorProfile) -> str:
     if not profile.risk_confirmed:  # missing_fields מדלג על האישור כל עוד אין רמת סיכון
         missing.add("risk_confirmed")
     if not missing:
-        head = banner_html("✅ הפרופיל מלא ונשמר. אפשר לעבור לשלב הבא: המצב שלי.")
+        head = banner_html("✅ הפרופיל מלא ונשמר. אפשר לעבור לשלב הבא: המצב וההצעה.")
         status = '<span class="pc-chip pc-chip-ok">הושלם</span>'
     else:
         head = ""
@@ -490,7 +490,7 @@ def proposal_html(p: Proposal) -> str:
     notes = f"<h4>הערות</h4>{_bullets(p.notes)}" if p.notes else ""
     reasons = f"<details><summary>על מה ההצעה מבוססת</summary>{_bullets(p.reasons)}</details>" if p.reasons else ""
     return missing + _card("ההצעה שלך", (
-        '<div class="pc-empty">הצעה בסוגי נכסים, מחושבת בקוד לפי המצב שהוזן בראיון. ההחלטה שלך.</div>'
+        '<div class="pc-empty">הצעה בסוגי נכסים, מחושבת בקוד לפי הטופס והדיווחים החודשיים. ההחלטה שלך.</div>'
         f'<div class="pc-columns"><div><h4>1. ביטחון: קרן חירום וחובות</h4>{safety}'
         f"</div><div><h4>2. ההון הקיים</h4>{capital}</div>"
         f"<div><h4>3. פנסיה והשתלמות</h4>{pension}{notes}</div></div>{reasons}"))

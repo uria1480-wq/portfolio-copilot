@@ -11,6 +11,7 @@ from portfolio_copilot.restrictions import (ASSET_CLASSES, ASSET_GROUPS, MAX_RES
 from portfolio_copilot.schemas import (EMPLOYMENT_OPTIONS, LIFE_STAGES, MARITAL_OPTIONS, MAX_CHILDREN,
                                        MAX_LIFE_NOTE_LENGTH, MAX_LIFE_NOTES, NONE_ALLOWED, RISK_LEVELS, UNKNOWN_ALLOWED, InvestorProfile,
                                        apply_life_note, apply_profile_update)
+from portfolio_copilot.situation import with_reports
 
 PROFILE_TOOL_SPECS = [
     {
@@ -284,6 +285,7 @@ def run_tool(name: str, args: dict, store, user_id: int, profile: InvestorProfil
     args = args if isinstance(args, dict) else {}
     try:
         if name == "get_proposal":
+            profile = with_reports(profile, store.list_new_reports(user_id))  # הסכומים של היום, כמו במסך
             base = build_proposal(profile, today)
             approved = approved_adjustments(store, user_id)
             if approved is None or effective_adjustments(base, profile, approved) is None:

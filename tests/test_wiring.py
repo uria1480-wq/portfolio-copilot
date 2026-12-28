@@ -37,7 +37,7 @@ def test_system_prompt_matches_current_app():
     for gone in ("get_portfolio", "plan_deposit", "get_documents", "search_documents", "propose_plan",
                  "salary_received", "החזקות", "לא מוכר", "allow_sell"):
         assert gone not in prompt
-    for screen in ("היכרות", "המצב שלי", "ניהול חודשי", "שאל את הסוכן", "get_proposal", "get_monthly_allocation"):
+    for screen in ("היכרות", "המצב וההצעה", "ניהול חודשי", "שאל את הסוכן", "get_proposal", "get_monthly_allocation"):
         assert screen in prompt
 
 

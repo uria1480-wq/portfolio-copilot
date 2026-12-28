@@ -95,7 +95,7 @@ def test_tabs_and_only_needed_buttons():
     store, uid = new_store()
     demo, _ = appmod.build_demo(store, uid)
     kinds = lambda name: [b for b in demo.blocks.values() if type(b).__name__ == name]
-    assert [t.label for t in kinds("Tab")] == ["היכרות", "המצב שלי", "ניהול חודשי", "שאל את הסוכן"]
+    assert [t.label for t in kinds("Tab")] == ["היכרות", "המצב וההצעה", "ניהול חודשי", "שאל את הסוכן"]
     buttons = {b.value: b for b in kinds("Button")}
     assert {"שמור והמשך", "קבל הצעה", "חשב חלוקה", "שליחה"} <= set(buttons)
     assert not any(t.startswith(("רענן", "המשך ל", "יש לי שאלה")) for t in buttons)

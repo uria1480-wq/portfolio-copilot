@@ -58,7 +58,7 @@ def chat_turn(store: Store, user_id: int, user_input: str, chat_history, profile
 
 
 # ---------- שלב 1: טופס היכרות (intake.py): הקוד שומר את התיבות, ה-LLM קורא רק את הטקסט החופשי ----------
-FORM_SAVED_MSG = "✅ הטופס נשמר. אפשר לעבור ל\"המצב שלי\"."
+FORM_SAVED_MSG = "✅ הטופס נשמר. אפשר לעבור ל\"המצב וההצעה\"."
 READING_MSG = "✅ הטופס נשמר. עכשיו קורא את מה שכתבת במילים שלך..."
 DETAILS_FAILED_MSG = ("❌ הטופס נשמר, אבל לא הצלחתי לנתח את מה שכתבת במילים. הטקסט עדיין בתיבות, "
                       "ואפשר ללחוץ שוב על \"שמור והמשך\".")
@@ -77,7 +77,7 @@ def _profile_views(profile: InvestorProfile) -> tuple:
 
 
 def next_tab(status_html: str, pending, chat_pending=None):
-    """אחרי שמירה תקינה שאין אחריה מה לקרוא או לאשר (בטופס או בצ'אט): מעבר ל"המצב שלי". אחרת נשארים בטופס, מול ההודעה."""
+    """אחרי שמירה תקינה שאין אחריה מה לקרוא או לאשר (בטופס או בצ'אט): מעבר ל"המצב וההצעה". אחרת נשארים בטופס, מול ההודעה."""
     saved = status_html in (banner_html(FORM_SAVED_MSG), banner_html(DETAILS_APPROVED_MSG))
     return gr.Tabs(selected="picture") if saved and pending is None and chat_pending is None else NOCHANGE()
 
@@ -228,7 +228,7 @@ RESET_QUESTION = "❌ זה ימחק את כל מה שמילאת: הטופס, ה�
 
 
 def current_profile(store: Store, user_id: int) -> InvestorProfile:
-    """הפרופיל כפי שהטופס מציג אותו: עם הסכומים של היום, כולל מה שהופקד בדיווחים מאז השמירה האחרונה."""
+    """הפרופיל עם הסכומים של היום, כולל מה שהופקד בדיווחים מאז השמירה האחרונה. ממנו הטופס וההצעה."""
     return with_reports(store.load_profile(user_id), store.list_new_reports(user_id))
 
 
@@ -255,7 +255,7 @@ def make_form_sync_handler(store: Store, user_id: int):
     return sync
 
 
-# ---------- שלב 2: המצב שלי ----------
+# ---------- שלב 2: המצב וההצעה ----------
 def current_situation(store: Store, user_id: int) -> dict:
     """תמונת המצב: הפרופיל ועוד הדיווחים שעדיין לא כלולים בו. ההיסטוריה נקראת כאן ומועברת ל-situation.py."""
     return load_situation(store, user_id, store.list_new_reports(user_id))
@@ -278,9 +278,9 @@ def make_refresh_handler(store: Store, user_id: int):
 
 
 def make_proposal_handler(store: Store, user_id: int):
-    """קבל הצעה: הפרופיל השמור -> build_proposal (קוד בלבד) -> HTML."""
+    """קבל הצעה: הפרופיל עם הסכומים של היום -> build_proposal (קוד בלבד) -> HTML."""
     def show():
-        return proposal_html(build_proposal(store.load_profile(user_id)))
+        return proposal_html(build_proposal(current_profile(store, user_id)))
 
     return show
 
@@ -292,7 +292,7 @@ NOTHING_PENDING_MSG = "❌ אין התאמה שממתינה לאישור. לחץ
 
 
 def _adjustment_view(store: Store, user_id: int, pending):
-    profile = store.load_profile(user_id)
+    profile = current_profile(store, user_id)
     return adjustment_view(build_proposal(profile), profile, pending, approved_adjustments(store, user_id))
 
 
@@ -302,7 +302,7 @@ def make_adjustments_handler(store: Store, user_id: int):
     def suggest():
         if not adjustments_enabled():
             return "", None
-        profile = store.load_profile(user_id)
+        profile = current_profile(store, user_id)
         pending = propose_adjustment(profile, build_proposal(profile), suggest_proposal_adjustments)
         return adjustments_html(_adjustment_view(store, user_id, pending)), pending
 
@@ -571,10 +571,10 @@ def build_demo(store: Store, user_id: int):
                                 reset_no_btn = gr.Button("ביטול", variant="secondary")
                         intake_panel = gr.HTML(intake_panel_html(initial_profile))
 
-            # --- המצב שלי ---
+            # --- המצב וההצעה ---
             refresh = make_refresh_handler(store, user_id)
             picture_now, history_now = refresh()
-            with gr.Tab("המצב שלי", id="picture") as picture_tab:
+            with gr.Tab("המצב וההצעה", id="picture") as picture_tab:
                 picture_display = gr.HTML(picture_now)
                 proposal_btn = gr.Button("קבל הצעה", variant="primary")
                 proposal_display = gr.HTML("")

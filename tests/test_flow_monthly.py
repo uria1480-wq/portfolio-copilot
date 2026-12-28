@@ -247,7 +247,7 @@ def test_dashboard_updates_after_monthly_report_and_profile_stays():
     run(20000, 2000, 800, "סכום קבוע בשקלים", 3000, 15000, 1500, 600, period=MONTHS[-2])
     run(20000, 2000, 800, "סכום קבוע בשקלים", 3000, None, None, None)
     after = refresh()[0]
-    assert "₪106,000" in after and "₪100,000 מהראיון + ₪6,000 מדיווחים חודשיים" in after
+    assert "₪106,000" not in after and "כסף בהשקעה" in after and "₪6,000" in after  # הקרן מלאה: הכול הושקע
     assert "₪200,000 מהראיון + ₪5,500 מדיווחים חודשיים" in after  # פנסיה: 3,500 + 2,000
     assert "₪40,000 מהראיון + ₪2,200 מדיווחים חודשיים" in after   # השתלמות: 1,400 + 800
     assert store.load_profile(uid) == profile
@@ -414,6 +414,25 @@ def test_proposal_counts_reports_since_the_form_was_saved():
     assert shortfalls() == {43500} and "₪43,500" in appmod.make_proposal_handler(store, uid)()
     save_form(store, uid)  # הדיווחים נכנסים לפרופיל, ולא נספרים שוב
     assert shortfalls() == {43500} and "₪43,500" in appmod.make_proposal_handler(store, uid)()
+
+
+def test_invested_money_is_not_offered_again_as_surplus():
+    from portfolio_copilot.agent_tools import run_tool
+    store, uid = new_store()
+    store.save_profile(uid, complete_profile(monthly_expenses=10000, liquid_savings=59000))  # חסרים 1,000 בקרן
+    run = appmod.make_monthly_handler(store, uid)
+    for month in MONTHS[-3:-1]:
+        run(30000, 0, 0, "סכום קבוע בשקלים", 1500, period=month)
+    run(30000, 0, 0, "סכום קבוע בשקלים", 1500, period=NEXT)  # מתוכנן: לא נספר
+
+    def state():
+        assets = {r["key"]: r["value"] for s in appmod.current_situation(store, uid)["sections"] for r in s["rows"]}
+        proposal = run_tool("get_proposal", {}, store, uid, store.load_profile(uid))
+        return assets["liquid_savings"], assets["invested"], proposal["capital"]["liquid_surplus"]
+
+    assert state() == (60000, 2000, 0)
+    save_form(store, uid)  # נשאר בשורה שלו גם אחרי שהדיווחים נכנסו לפרופיל
+    assert store.load_profile(uid).liquid_savings == 60000 and state() == (60000, 2000, 0)
 
 
 def test_planned_month_does_not_change_the_proposal():

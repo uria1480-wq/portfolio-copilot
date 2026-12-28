@@ -8,7 +8,7 @@ import gradio as gr
 from portfolio_copilot.adjustments import (adjustment_view, adjustments_enabled, approve, approved_adjustments,
                                            propose_adjustment, reject)
 from portfolio_copilot.agent import chat_step, intake_chat, read_intake_text, read_payslip, suggest_proposal_adjustments
-from portfolio_copilot.db import Store
+from portfolio_copilot.db import ALL_HISTORY, Store
 from portfolio_copilot.intake import (FORM_FIELDS, GOAL_CHOICES, MAX_CHAT_MESSAGES, MAX_FREE_TEXT, apply_details,
                                       apply_form, details_warnings, form_values, messages_left, texts_for_llm)
 from portfolio_copilot.monthly import (can_report, default_savings_percent, emergency_deposited, is_planned,
@@ -258,7 +258,8 @@ def make_form_sync_handler(store: Store, user_id: int):
 # ---------- שלב 2: מצב והצעה ----------
 def current_situation(store: Store, user_id: int) -> dict:
     """תמונת המצב: הפרופיל ועוד הדיווחים שעדיין לא כלולים בו. ההיסטוריה נקראת כאן ומועברת ל-situation.py."""
-    return load_situation(store, user_id, store.list_new_reports(user_id))
+    return load_situation(store, user_id, store.list_new_reports(user_id),
+                          store.list_salary_events(user_id, ALL_HISTORY))
 
 
 def current_safety(store: Store, user_id: int):
@@ -492,7 +493,8 @@ def build_intake_form(profile: InvestorProfile) -> dict:
             number("monthly_deposit", "כמה אפשר להשקיע כל חודש")
     with gr.Column(elem_classes="pc-panel"):
         gr.HTML('<h3 class="pc-form-title">מה יש היום (₪)</h3>'
-                '<div class="pc-empty">כולל מה שכבר הפקדת. מה שנשמר כאן מחליף את הסכומים הקודמים.</div>')
+                '<div class="pc-empty">כולל מה שכבר הפקדת. מה שנשמר כאן מחליף את הסכומים הקודמים. '
+                'כסף שהושקע דרך הניהול החודשי נספר לבד, ולא צריך לכתוב אותו כאן.</div>')
         with gr.Row():
             number("liquid_savings", "כסף נזיל וחסכונות בבנק")
             number("pension_balance", "קרן פנסיה")

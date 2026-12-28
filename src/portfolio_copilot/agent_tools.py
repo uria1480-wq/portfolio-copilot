@@ -6,7 +6,8 @@ from datetime import date
 from portfolio_copilot.adjustments import apply_adjustments, approved_adjustments, describe, effective_adjustments
 from portfolio_copilot.monthly import allocate_monthly, amount_from_percent_of_net, emergency_deposited
 from portfolio_copilot.proposal import build_proposal
-from portfolio_copilot.restrictions import ASSET_CLASSES, ASSET_GROUPS, classes_blocked_by, restriction_target
+from portfolio_copilot.restrictions import (ASSET_CLASSES, ASSET_GROUPS, MAX_RESTRICTION_LENGTH, add_no_buy,
+                                            classes_blocked_by, restriction_name, restriction_target, restriction_text)
 from portfolio_copilot.schemas import (EMPLOYMENT_OPTIONS, LIFE_STAGES, MARITAL_OPTIONS, MAX_CHILDREN,
                                        MAX_LIFE_NOTE_LENGTH, MAX_LIFE_NOTES, NONE_ALLOWED, RISK_LEVELS, UNKNOWN_ALLOWED, InvestorProfile,
                                        apply_life_note, apply_profile_update)
@@ -187,21 +188,13 @@ def tool_specs() -> list:
     return list(TOOL_SPECS)
 
 
-MAX_RESTRICTION_LENGTH = 60
 
 
 def _restriction_item(args: dict) -> tuple[str | None, str | None]:
     """מנרמל את item מהמודל: (שם לשמירה, סוג נכס/קבוצה או None). סוג נכס וקבוצה נשמרים בשם הקנוני,
     סמל לטיני באותיות גדולות. מחזיר (None, None) אם הערך ריק או ארוך מדי."""
-    item = " ".join(str(args.get("item") or "").split())
-    if not item or len(item) > MAX_RESTRICTION_LENGTH:
-        return None, None
-    target = restriction_target(item)
-    return target or (item.upper() if item.isascii() else item), target
-
-
-def _restriction_text(item: str) -> str:
-    return f"לא לקנות: {item}"
+    item = restriction_name(args.get("item"))
+    return item, restriction_target(item) if item else None
 
 
 LIFE_NOTE_QUESTION = "יש משהו קרוב בחיים שמשפיע על הכסף? (חתונה, דירה, מחלה, שינוי עבודה)"
@@ -262,10 +255,7 @@ def run_profile_tool(name: str, args: dict, profile: InvestorProfile, today: dat
         if item is None:
             return {"error": f"חסר מה לא לקנות (עד {MAX_RESTRICTION_LENGTH} תווים), למשל TSLA"}, profile
 
-        data = profile.model_dump()
-        data["no_buy_symbols"] = list(dict.fromkeys([*data["no_buy_symbols"], item]))
-        data["restrictions"] = list(dict.fromkeys([*data["restrictions"], _restriction_text(item)]))
-        new_profile = InvestorProfile(**data)
+        new_profile = add_no_buy(profile, item)
         result = {"saved": True, "no_buy_symbols": new_profile.no_buy_symbols, "asset_class": asset_class,
                   "blocked_asset_classes": list(classes_blocked_by(item)),
                   "affects_proposal": asset_class is not None, **_profile_status(new_profile)}
@@ -280,7 +270,7 @@ def run_profile_tool(name: str, args: dict, profile: InvestorProfile, today: dat
             return {"error": "לא נמצאה הגבלה כזו בפרופיל", "no_buy_symbols": profile.no_buy_symbols}, profile
         data = profile.model_dump()
         data["no_buy_symbols"] = [x for x in data["no_buy_symbols"] if x != item]
-        data["restrictions"] = [r for r in data["restrictions"] if r != _restriction_text(item)]
+        data["restrictions"] = [r for r in data["restrictions"] if r != restriction_text(item)]
         new_profile = InvestorProfile(**data)
         return {"removed": item, "no_buy_symbols": new_profile.no_buy_symbols,
                 "affects_proposal": asset_class is not None, **_profile_status(new_profile)}, new_profile

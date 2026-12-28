@@ -64,6 +64,28 @@ def restriction_target(item: str) -> str | None:
     return asset_class_of(item) or _GROUP_LOOKUP.get(_normalize_name(item))
 
 
+MAX_RESTRICTION_LENGTH = 60
+
+
+def restriction_name(text) -> str | None:
+    """השם שנשמר: סוג נכס או קבוצה בשם הקנוני, סמל לטיני באותיות גדולות. None אם ריק או ארוך מדי."""
+    item = " ".join(str(text or "").split())
+    if not item or len(item) > MAX_RESTRICTION_LENGTH:
+        return None
+    return restriction_target(item) or (item.upper() if item.isascii() else item)
+
+
+def restriction_text(item: str) -> str:
+    return f"לא לקנות: {item}"
+
+
+def add_no_buy(profile: InvestorProfile, item: str) -> InvestorProfile:
+    """מוסיף הגבלת "אל תקנה" לפרופיל (item: מ-restriction_name). הגבלה שכבר קיימת לא נוספת שוב."""
+    return profile.model_copy(update={
+        "no_buy_symbols": list(dict.fromkeys([*profile.no_buy_symbols, item])),
+        "restrictions": list(dict.fromkeys([*profile.restrictions, restriction_text(item)]))})
+
+
 def classes_blocked_by(item: str) -> tuple[str, ...]:
     """סוגי הנכסים ש-item חוסם: אחד, שניים (קבוצה), או אף אחד (סמל ספציפי כמו TSLA)."""
     target = restriction_target(item)

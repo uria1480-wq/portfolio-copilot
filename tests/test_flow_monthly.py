@@ -1,5 +1,6 @@
 """זרימת הניהול החודשי: דיווח, תלוש ואזהרות, ברירות מחדל, קרן חירום מצטברת, זוגות, היסטוריה ודשבורד."""
 import os
+from datetime import date
 
 import pytest
 
@@ -14,7 +15,9 @@ from portfolio_copilot.monthly import month_choices
 from portfolio_copilot.schemas import InvestorProfile
 from portfolio_copilot.ui import month_label
 
-MONTHS = month_choices()[::-1]  # מהישן לחדש. האחרון הוא החודש הנוכחי
+_NOW = date.today().year * 12 + date.today().month - 1
+MONTHS = [f"{m // 12}-{m % 12 + 1:02d}" for m in range(_NOW - 11, _NOW + 1)]  # מהישן לחדש. האחרון הוא החודש הנוכחי
+NEXT, AFTER_NEXT = month_choices()[-12:-10]  # שני החודשים הבאים
 
 
 # ---------- דיווח חודשי ----------
@@ -273,18 +276,43 @@ def test_failed_correction_keeps_the_previous_report():
 
 
 def test_month_choices_cross_the_year():
-    from datetime import date
-    choices = month_choices(date(2026, 2, 5))
-    assert choices[:3] == ["2026-02", "2026-01", "2025-12"] and len(choices) == 12 and choices[-1] == "2025-03"
+    choices = month_choices(date(2026, 12, 28))
+    assert choices[:5] == ["2026-09", "2026-10", "2026-11", "2026-12", "2027-01"]
+    assert len(choices) == 16 and choices[-1] == "2027-12"
 
 
-@pytest.mark.parametrize("period, known", [(MONTHS[-2], True), ("2019-01", False), ("2099-01", False), (None, False)])
+@pytest.mark.parametrize("period, known", [(MONTHS[-2], True), ("2019-01", True), ("2099-01", False), ("08/2024", False), (None, False)])
 def test_payslip_sets_the_report_month(monkeypatch, period, known):
     store, uid = new_store()
     doc = {"doc_type": "payslip", "period": period, "data": {}, "warnings": [], "summary": {"net_to_bank": 1.0}}
     monkeypatch.setattr(appmod, "read_payslip", lambda path: doc)
     *_, month, status = appmod.make_payslip_handler(store, uid)("slip.pdf")
-    assert month.get("value") == (period if known else None) and ("לא זוהה בתלוש חודש" in status) is not known
+    assert month.get("value") == (period if known else None) and ("לא זוהה חודש" in status) is not known
+    if known:  # גם חודש ישן מהרשימה נוסף אליה, כדי שאפשר יהיה לבחור בו
+        assert period in [value for _, value in month["choices"]]
+
+
+# ---------- דיווח על חודש שעוד לא הגיע ----------
+def test_planned_month_joins_the_money_only_when_it_arrives(monkeypatch):
+    from portfolio_copilot import db
+    store, uid, run = family_after_two_reports()  # 18,000 + 1,500 + 1,500
+    html = run(13000, 1000, 0, "סכום קבוע בשקלים", 1500, period=NEXT)
+    assert f"מתוכנן: הסכומים ייכנסו למצב שלך כשיגיע {month_label(NEXT)}" in html
+    assert appmod.current_profile(store, uid).liquid_savings == 21000
+    picture, history = appmod.make_refresh_handler(store, uid)()
+    assert "₪21,000" in picture and history.count("מתוכנן") == 1
+    p = save_form(store, uid)  # שמירת הטופס לא "בולעת" את הדיווח העתידי
+    assert (p.liquid_savings, p.pension_balance) == (21000, 142000)
+    monkeypatch.setattr(db, "current_month", lambda: NEXT)
+    assert store.list_new_reports(uid)[0]["period"] == NEXT and len(store.list_new_reports(uid)) == 1
+    assert appmod.current_profile(store, uid).liquid_savings == 22500
+
+
+def test_planning_a_later_month_counts_what_was_planned_before_it():
+    store, uid, run = family_after_two_reports()
+    run(13000, 1000, 0, "סכום קבוע בשקלים", 1500, period=NEXT)
+    assert "חסרים ₪42,000 בקרן החירום" in run(13000, 1000, 0, "סכום קבוע בשקלים", 1500, period=AFTER_NEXT)
+    assert shortfall_after(store, uid, run) == "₪43,500"  # החודש הנוכחי לא סופר את מה שמתוכנן אחריו
 
 
 # ---------- השמירה האחרונה בפרופיל קובעת ----------

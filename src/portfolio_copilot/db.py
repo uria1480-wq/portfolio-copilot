@@ -4,7 +4,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from portfolio_copilot.schemas import InvestorProfile
+from portfolio_copilot.schemas import InvestorProfile, current_month
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -176,12 +176,16 @@ class Store:
         return [json.loads(r["data_json"]) for r in rows]
 
     def mark_reports_in_profile(self, user_id: int) -> None:
-        """הסכומים בפרופיל עודכנו עכשיו, ולכן כל הדיווחים שכבר נשמרו כלולים בהם. נשמר לפי חודש, כך שגם תיקון
-        מאוחר של דיווח כזה לא מתווסף שוב."""
-        periods = [e.get("period") for e in self.list_salary_events(user_id, ALL_HISTORY)]
+        """הסכומים בפרופיל עודכנו עכשיו, ולכן כל הדיווחים שכבר נשמרו כלולים בהם, חוץ מחודשים שעוד לא הגיעו.
+        נשמר לפי חודש, כך שגם תיקון מאוחר של דיווח כזה לא מתווסף שוב."""
+        periods = [e.get("period") for e in self.list_salary_events(user_id, ALL_HISTORY)
+                   if (e.get("period") or "") <= current_month()]
         self.set_state(user_id, IN_PROFILE_KEY, {"periods": periods})
 
-    def list_new_reports(self, user_id: int) -> list[dict]:
-        """הדיווחים שעדיין לא כלולים בסכומים שבפרופיל. רק הם מתווספים לכסף הנזיל, לפנסיה, להשתלמות ולקרן החירום."""
+    def list_new_reports(self, user_id: int, until: str | None = None) -> list[dict]:
+        """הדיווחים שעדיין לא כלולים בסכומים שבפרופיל. רק הם מתווספים לכסף הנזיל, לפנסיה, להשתלמות ולקרן החירום.
+        דיווח על חודש עתידי נכנס רק כשהחודש מגיע. until: חודש מאוחר יותר, כדי לתכנן אותו לפי מה שתוכנן לפניו."""
+        until = until or current_month()
         included = (self.get_state(user_id, IN_PROFILE_KEY) or {}).get("periods", [])
-        return [e for e in self.list_salary_events(user_id, ALL_HISTORY) if e.get("period") not in included]
+        return [e for e in self.list_salary_events(user_id, ALL_HISTORY)
+                if e.get("period") not in included and (e.get("period") or "") <= until]

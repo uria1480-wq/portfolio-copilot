@@ -2,6 +2,12 @@ from datetime import date
 from typing import Literal, Optional, List
 from pydantic import BaseModel, Field, field_validator
 
+
+def current_month(today: date | None = None) -> str:
+    """החודש הנוכחי בפורמט של הדיווחים: YYYY-MM."""
+    return (today or date.today()).strftime("%Y-%m")
+
+
 def format_money(x: float) -> str:
     """סכום בשקלים לתצוגה, בלי אגורות: ₪12,345. הפונקציה היחידה לעיצוב כסף (הצעה, תמונת מצב, ממשק)."""
     return f"₪{x:,.0f}"

@@ -11,10 +11,11 @@ from portfolio_copilot.agent import chat_step, read_intake_text, read_payslip, s
 from portfolio_copilot.db import Store
 from portfolio_copilot.intake import (FORM_FIELDS, GOAL_CHOICES, MAX_FREE_TEXT, apply_details, apply_form,
                                       details_warnings, form_values, texts_for_llm)
-from portfolio_copilot.monthly import default_savings_percent, emergency_deposited, month_choices, monthly_report
+from portfolio_copilot.monthly import (can_report, default_savings_percent, emergency_deposited, is_planned,
+                                       month_choices, monthly_report)
 from portfolio_copilot.proposal import build_proposal
 from portfolio_copilot.schemas import (CHILDREN_STATUSES, EMPLOYMENT_OPTIONS, MARITAL_OPTIONS, MAX_LIFE_STAGE_TEXT, 
-                                       PARTNERED_STATUSES, UNKNOWN_ALLOWED, InvestorProfile)
+                                       PARTNERED_STATUSES, UNKNOWN_ALLOWED, InvestorProfile, current_month)
 from portfolio_copilot.situation import load_situation, with_reports
 from portfolio_copilot.ui import (CSS, PROFILE_FIELD_LABELS, adjustments_html, banner_html, details_html,
                                   form_errors_html, hero_html, intake_progress_html, month_label,
@@ -26,6 +27,10 @@ USER_NAME = "demo"  # בהמשך אפשר להחליף בהתחברות אמית
 SHARE_PASSWORD_ENV = "SHARE_PASSWORD"
 SHARE_USERNAME_ENV = "SHARE_USERNAME"
 DEFAULT_SHARE_USERNAME = "family"
+# לחיצה על תיבה שכתוב בה 0 מסמנת אותו, כדי שההקלדה תחליף אותו. מספר אחר לא מסומן
+REPLACE_ZERO_JS = """() => document.addEventListener("focusin", (e) => {
+    if (e.target.matches("input") && e.target.value === "0") setTimeout(() => e.target.select(), 0);
+})"""
 NOCHANGE = getattr(gr, "skip", gr.update)
 SUGGESTIONS = [
     "מה ההצעה שלי ולמה?",
@@ -173,7 +178,7 @@ def make_refresh_handler(store: Store, user_id: int):
     """מה שמשתנה אחרי שמירה, שיחה או דיווח: (תמונת המצב, היסטוריית הדיווחים)."""
     def refresh():
         return (situation_html(current_situation(store, user_id), safety=current_safety(store, user_id)),
-                salary_history_html(store.list_salary_events(user_id)))
+                salary_history_html(store.list_salary_events(user_id, HISTORY_ROWS)))
 
     return refresh
 
@@ -241,6 +246,7 @@ def make_reject_handler(store: Store, user_id: int):
 
 # ---------- ניהול חודשי ----------
 PERCENT_MODE, FIXED_MODE = "אחוז מהנטו", "סכום קבוע בשקלים"
+HISTORY_ROWS = 24  # שנה קדימה ועוד שנה אחורה
 AMOUNT_MODES = {PERCENT_MODE: "percent", FIXED_MODE: "fixed"}
 AMOUNT_LABEL = "אחוז מהנטו שלך (או מהנטו המשותף, אם הוזן נטו בן/בת הזוג), או סכום בשקלים"
 PARTNER_COMPONENTS = 4  # נטו, פנסיה, השתלמות ותלוש של בן/בת הזוג
@@ -263,9 +269,10 @@ MONTHLY_EMPTY = '<div class="pc-big"><p>אחרי החישוב יופיע כאן 
 REPLACED_MSG = "✅ הדיווח לחודש {period} עודכן במקום הקודם."
 
 
-def month_options() -> list[tuple[str, str]]:
-    """בחירת חודש הדיווח: שם החודש לתצוגה, "YYYY-MM" כערך."""
-    return [(month_label(m), m) for m in month_choices()]
+def month_options(slip_month: str | None = None) -> list[tuple[str, str]]:
+    """בחירת חודש הדיווח: שם החודש לתצוגה, "YYYY-MM" כערך. slip_month: חודש של תלוש, גם אם הוא ישן מהרשימה."""
+    months = sorted({*month_choices(), *([slip_month] if slip_month else [])})
+    return [(month_label(m), m) for m in months]
 
 
 def make_monthly_handler(store: Store, user_id: int):
@@ -274,9 +281,10 @@ def make_monthly_handler(store: Store, user_id: int):
     ולכן הראשון לא נספר בקרן החירום."""
     def run(net, pension, study, mode_label, value, partner_net=None, partner_pension=None, partner_study=None,
             period=None):
-        period = period or month_choices()[0]
+        period = period or current_month()
         try:
-            already = emergency_deposited([e for e in store.list_new_reports(user_id) if e.get("period") != period])
+            before = store.list_new_reports(user_id, until=max(period, current_month()))
+            already = emergency_deposited([e for e in before if e.get("period") != period])
             report = monthly_report(store.load_profile(user_id), net, pension, study,
                                     AMOUNT_MODES.get(mode_label, ""), value,
                                     partner_net=partner_net, already_in_emergency=already,
@@ -286,7 +294,7 @@ def make_monthly_handler(store: Store, user_id: int):
             return banner_html(f"❌ {e}")
         replaced = store.add_salary_event(user_id, report.model_dump(mode="json"))
         return (banner_html(REPLACED_MSG.format(period=month_label(period)) if replaced else "")
-                + monthly_report_html(report, current_safety(store, user_id)))
+                + monthly_report_html(report, None if is_planned(period) else current_safety(store, user_id)))
 
     return run
 
@@ -302,7 +310,7 @@ def _read_payslip(store: Store, user_id: int, file):
 
 
 PERIOD_READ_MSG = "חודש הדיווח לפי התלוש: {period}."
-PERIOD_UNKNOWN_MSG = "לא זוהה בתלוש חודש מהשנה האחרונה. בחר את חודש הדיווח בעצמך."
+PERIOD_UNKNOWN_MSG = "לא זוהה חודש בתלוש. בחר את חודש הדיווח בעצמך."
 PAYSLIP_OK = "✅ התלוש נקרא והשדות מולאו. בדוק אותם לפני החישוב."
 PARTNER_PAYSLIP_OK = "✅ התלוש של בן/בת הזוג נקרא. האחוז יחושב על הנטו המשותף."
 
@@ -317,8 +325,8 @@ def make_payslip_handler(store: Store, user_id: int, success_message: str = PAYS
         if error:
             return NOCHANGE(), NOCHANGE(), NOCHANGE(), NOCHANGE(), error
         s = doc["summary"]
-        known = doc.get("period") in month_choices()
-        period = gr.update(value=doc["period"]) if known else NOCHANGE()
+        known = can_report(doc.get("period"))
+        period = gr.update(choices=month_options(doc["period"]), value=doc["period"]) if known else NOCHANGE()
         note = banner_html(PERIOD_READ_MSG.format(period=month_label(doc["period"])) if known else PERIOD_UNKNOWN_MSG)
         return (s.get("net_to_bank"), s.get("pension_monthly_total"), s.get("study_fund_monthly_total"),
                 period, payslip_status_html(success_message, doc.get("warnings")) + note)
@@ -472,7 +480,7 @@ def build_demo(store: Store, user_id: int):
                         with gr.Row(elem_classes="pc-line"):
                             gr.HTML('<h3 class="pc-form-title">דיווח חודשי</h3><div class="pc-empty">'
                                     'מקלידים את נתוני החודש, או מצרפים תלוש שממלא אותם.</div>')
-                            period_in = gr.Dropdown(month_options(), value=month_choices()[0], label="חודש הדיווח",
+                            period_in = gr.Dropdown(month_options(), value=current_month(), label="חודש הדיווח",
                                                     elem_classes="pc-month")
                         with gr.Row():
                             net_in = gr.Number(label="נטו החודש (₪)")
@@ -562,9 +570,10 @@ def build_demo(store: Store, user_id: int):
             outputs=[form[f] for f in BALANCE_BOXES])
         # המסך נבנה פעם אחת בהפעלה, ולכן בכל טעינת דף הכול מתמלא מחדש ממה ששמור
         demo.load(fn=make_form_refresh_handler(store, user_id), inputs=None, outputs=form_inputs)
+        demo.load(fn=None, js=REPLACE_ZERO_JS)
         demo.load(fn=lambda: _profile_views(store.load_profile(user_id)), inputs=None, outputs=profile_views)
         demo.load(fn=refresh, inputs=None, outputs=refreshed)
-        demo.load(fn=lambda: gr.update(choices=month_options(), value=month_choices()[0]), inputs=None, outputs=period_in)
+        demo.load(fn=lambda: gr.update(choices=month_options(), value=current_month()), inputs=None, outputs=period_in)
         partner_slip_in.upload(fn=make_payslip_handler(store, user_id, PARTNER_PAYSLIP_OK), inputs=partner_slip_in,
                                outputs=[partner_net_in, partner_pension_in, partner_study_in, period_in, partner_status])
         payslip_in.upload(fn=make_payslip_handler(store, user_id), inputs=payslip_in,

@@ -36,6 +36,14 @@ def fix_hebrew_order(text: str) -> str:
     return "\n".join(get_display(line) for line in text.splitlines())
 
 
+def decode_legacy_hebrew(text: str) -> str:
+    """תלושים של חילן: העברית שמורה בקידוד ישן (Windows-1255), ו-pdfplumber קורא אותה כאותיות לטיניות ("ùåìú").
+    מתקן רק כשיש יותר אותיות כאלה מאותיות עבריות."""
+    if len(re.findall(r"[\xe0-\xfa]", text)) <= len(re.findall(r"[א-ת]", text)):
+        return text
+    return re.sub(r"[\xa0-\xff]+", lambda m: m.group().encode("latin-1").decode("cp1255", "replace"), text)
+
+
 def pdf_to_text(path: str | Path) -> str:
     import pdfplumber  # יבוא מאוחר, כדי שהבדיקות לא ידרשו קובץ PDF
 
@@ -43,7 +51,7 @@ def pdf_to_text(path: str | Path) -> str:
         text = "\n".join(page.extract_text() or "" for page in pdf.pages)
     if not text.strip():
         raise ValueError("לא נמצא טקסט בקובץ. ייתכן שזה מסמך סרוק (תמונה), וזה עדיין לא נתמך.")
-    return fix_hebrew_order(text)
+    return fix_hebrew_order(decode_legacy_hebrew(text))
 
 
 # --- 2. הסתרת פרטים מזהים ---
@@ -57,6 +65,23 @@ def redact(text: str) -> str:
 
 
 # --- 3. סכמה וחילוץ בעזרת LLM ---
+def _to_number(v):
+    """המודל לפעמים מחזיר '6,082.87' או '₪500'. ממירים למספר."""
+    if isinstance(v, str):
+        cleaned = re.sub(r"[₪,%\s]", "", v)
+        return float(cleaned) if cleaned else None
+    return v
+
+
+class FundRow(BaseModel):
+    """שורה אחת בטבלת הקופות, כמו שהיא כתובה בתלוש. החיבור של השורות נעשה בקוד (sum_fund_rows)."""
+    kind: Optional[str] = None  # pension, severance, study_fund. סוג אחר לא נספר, ולא מפיל את קריאת התלוש
+    employee: Optional[float] = None
+    employer: Optional[float] = None
+
+    _numbers = field_validator("employee", "employer", mode="before")(classmethod(lambda cls, v: _to_number(v)))
+
+
 class Payslip(BaseModel):
     """שדות מתלוש שכר ישראלי. כל סכום בשקלים לחודש. null אם לא מופיע בתלוש."""
 
@@ -76,6 +101,11 @@ class Payslip(BaseModel):
     pension_employer: Optional[float] = Field(default=None, description="הפרשת מעסיק לתגמולים (גמל מעסיק)")
     severance_employer: Optional[float] = Field(default=None, description="הפרשת מעסיק לפיצויים")
     study_fund_employer: Optional[float] = Field(default=None, description="הפרשת מעסיק לקרן השתלמות")
+    fund_rows: Optional[list[FundRow]] = Field(default=None, description=(
+        'טבלת הקופות, אם יש: רשימה עם אובייקט לכל שורה, {"kind": "pension" | "severance" | "study_fund", '
+        '"employee": ניכוי העובד או null, "employer": הפרשת המעסיק או null}. בלי שורות סיכום'))
+    funds_employee_total: Optional[float] = Field(default=None, description='סה"כ ניכויי העובד לקופות, אם כתוב')
+    funds_employer_total: Optional[float] = Field(default=None, description='סה"כ הפרשות המעסיק לקופות, אם כתוב')
     pension_fund: Optional[str] = Field(default=None, description="שם קרן הפנסיה/קופת הגמל")
     marginal_tax_rate: Optional[float] = Field(default=None, ge=0, le=0.5, description="מס שולי כשבר, 14% = 0.14")
     credit_points: Optional[float] = Field(default=None, description="סך נקודות זיכוי")
@@ -83,11 +113,7 @@ class Payslip(BaseModel):
     @field_validator("*", mode="before")
     @classmethod
     def _clean_number(cls, v, info):
-        """המודל לפעמים מחזיר '6,082.87' או '₪500'. ממירים למספר."""
-        if isinstance(v, str) and cls.model_fields[info.field_name].annotation == Optional[float]:
-            cleaned = re.sub(r"[₪,%\s]", "", v)
-            return float(cleaned) if cleaned else None
-        return v
+        return _to_number(v) if cls.model_fields[info.field_name].annotation == Optional[float] else v
 
     @field_validator("marginal_tax_rate", mode="before")
     @classmethod
@@ -107,6 +133,8 @@ EXTRACT_PROMPT = """אתה מחלץ נתונים מתלוש שכר ישראלי.
 - השתמש בנתוני החודש הנוכחי ולא בעמודת "נתונים מצטברים".
 - "גמל מעסיק" או "תגמולי מעסיק" הם pension_employer. "פיצויים" הם severance_employer.
 - הפרשת העובד לפנסיה מופיעה בדרך כלל בניכויי החובה בשם הקרן (מבטחים, מגדל, הראל, כלל וכו').
+- אם יש טבלת קופות, העתק כל שורה בנפרד ל-fund_rows, גם כשאותה קופה מופיעה כמה פעמים. אל תחבר שורות.
+  "קצבה" או "תג." הם pension, "פיצויים" הם severance (רק מעסיק), "קרן השתלמות" היא study_fund.
 """
 
 
@@ -122,6 +150,22 @@ def extract_json(text: str | None) -> dict:
     return json.loads(match.group(0) if match else text, strict=False)
 
 
+FUND_FIELDS = {("pension", "employee"): "pension_employee", ("pension", "employer"): "pension_employer",
+               ("severance", "employer"): "severance_employer",
+               ("study_fund", "employee"): "study_fund_employee", ("study_fund", "employer"): "study_fund_employer"}
+
+
+def sum_fund_rows(p: Payslip) -> Payslip:
+    """מחבר את שורות הקופות לשדות הפנסיה, הפיצויים וההשתלמות. בלי שורות, השדות נשארים כמו שנקראו."""
+    totals = {}
+    for row in p.fund_rows or []:
+        for side in ("employee", "employer"):
+            field, amount = FUND_FIELDS.get((row.kind, side)), getattr(row, side)
+            if field and amount is not None:
+                totals[field] = round(totals.get(field, 0) + amount, 2)
+    return p.model_copy(update=totals)
+
+
 def extract_payslip(text: str, client, model: str) -> Payslip:
     response = client.chat.completions.create(
         model=model,
@@ -133,7 +177,7 @@ def extract_payslip(text: str, client, model: str) -> Payslip:
     )
     try:
         data = extract_json(response.choices[0].message.content)
-        return Payslip.model_validate({k: v for k, v in data.items() if k in Payslip.model_fields})
+        return sum_fund_rows(Payslip.model_validate({k: v for k, v in data.items() if k in Payslip.model_fields}))
     except (json.JSONDecodeError, ValidationError, AttributeError) as e:
         raise ValueError(f"לא הצלחתי לקרוא את התלוש: {e}")
 
@@ -148,16 +192,24 @@ def check_payslip(p: Payslip) -> list[str]:
     warnings = []
     if p.net_pay is None and p.net_to_bank is None:
         warnings.append("לא נמצא שכר נטו")
+    # יש תלושים שבהם ניכויי העובד לקופות כלולים ב"ניכויי חובה", ויש (חילן) שהם רשומים בנפרד. שניהם תקינים
+    funds = (p.pension_employee or 0) + (p.study_fund_employee or 0)
     if p.gross_pay is not None and p.mandatory_deductions_total is not None and p.net_pay is not None:
-        if not _close(p.gross_pay - p.mandatory_deductions_total, p.net_pay):
+        after_mandatory = p.gross_pay - p.mandatory_deductions_total
+        if not (_close(after_mandatory, p.net_pay) or _close(after_mandatory - funds, p.net_pay)):
             warnings.append("ברוטו פחות ניכויי חובה לא שווה לנטו")
     if p.net_pay is not None and p.net_to_bank is not None:
         if not _close(p.net_pay - (p.voluntary_deductions_total or 0), p.net_to_bank):
             warnings.append("נטו פחות ניכויי רשות לא שווה לסכום לתשלום")
-    parts = [p.income_tax, p.national_insurance, p.health_tax, p.pension_employee, p.study_fund_employee]
-    if p.mandatory_deductions_total is not None and any(x is not None for x in parts):
-        if not _close(sum(x or 0 for x in parts), p.mandatory_deductions_total):
+    taxes = [p.income_tax, p.national_insurance, p.health_tax]
+    if p.mandatory_deductions_total is not None and (funds or any(x is not None for x in taxes)):
+        tax_total = sum(x or 0 for x in taxes)
+        if not (_close(tax_total, p.mandatory_deductions_total) or _close(tax_total + funds, p.mandatory_deductions_total)):
             warnings.append('סכום רכיבי ניכויי החובה לא שווה לסה"כ')
+    employer = (p.pension_employer or 0) + (p.severance_employer or 0) + (p.study_fund_employer or 0)
+    for read, total, who in ((funds, p.funds_employee_total, "העובד"), (employer, p.funds_employer_total, "המעסיק")):
+        if p.fund_rows and total is not None and not _close(read, total):
+            warnings.append(f'סכום ההפרשות של {who} לקופות לא שווה לסה"כ שבתלוש')
     if p.period and not re.fullmatch(r"\d{4}-\d{2}", p.period):
         warnings.append("חודש התלוש לא בפורמט YYYY-MM")
     return warnings
@@ -195,7 +247,7 @@ def read_document(path: str | Path, client, model: str) -> dict:
     text = pdf_to_text(path)
     doc_type = detect_doc_type(text)
     if doc_type != "payslip":
-        raise ValueError("כרגע אפשר לקרוא רק תלושי שכר. דוחות פנסיה ומשכנתא יתווספו בהמשך.")
+        raise ValueError("הקובץ לא זוהה כתלוש שכר. כרגע אפשר לקרוא רק תלושי שכר.")
     slip = extract_payslip(redact(text), client, model)
     return {
         "doc_type": doc_type,

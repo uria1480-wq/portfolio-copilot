@@ -4,7 +4,7 @@ import inspect
 
 from portfolio_copilot.adjustments import FACTOR_LABELS, AdjustmentView
 from portfolio_copilot.intake import IntakeDetails
-from portfolio_copilot.monthly import MonthlyReport, history_row
+from portfolio_copilot.monthly import MonthlyReport, history_row, is_planned
 from portfolio_copilot.proposal import Proposal, SafetySection
 from portfolio_copilot.schemas import Goal, IncomeSource, InvestorProfile, format_money
 from portfolio_copilot.situation import ASSET_KEYS
@@ -294,13 +294,16 @@ def month_label(period: str) -> str:
     return f"{MONTH_NAMES[int(month) - 1]} {year}"
 
 
+PLANNED_CHIP = ' <span class="pc-chip pc-chip-wait">מתוכנן</span>'
+
+
 def salary_history_html(events: list[dict], prefix: str = "") -> str:
     head = banner_html(prefix)
     if not events:
         return head + '<div class="pc-card"><div class="pc-card-head"><h3>היסטוריה</h3></div><div class="pc-empty">עדיין לא נרשמו משכורות.</div></div>'
     cells = ("household_net", "total_pension", "total_study_fund", "set_aside", "emergency")
     rows = "".join(
-        f'<tr><td>{esc(month_label(r["period"]))}</td>' + "".join(f"<td>{_amount(r[k])}</td>" for k in cells) + "</tr>"
+        f'<tr><td>{esc(month_label(r["period"]))}{PLANNED_CHIP if r["planned"] else ""}</td>' + "".join(f"<td>{_amount(r[k])}</td>" for k in cells) + "</tr>"
         for r in map(history_row, events))
     return head + ('<div class="pc-card"><div class="pc-card-head"><h3>היסטוריה</h3></div>'
                    '<div class="pc-scroll"><table class="pc-table"><tr><th>חודש</th><th>נטו משותף</th><th>פנסיה</th><th>השתלמות</th>'
@@ -557,6 +560,7 @@ def monthly_report_html(r: MonthlyReport, safety: SafetySection | None = None) -
     top = (f'<div class="pc-big"><p>מה לעשות עם הכסף של {esc(month_label(r.period))}</p>'
            f'<div class="pc-total">{format_money(r.set_aside)}</div>'
            + "".join(_row(label, _value(format_money(amount))) for label, amount in targets)
+           + (f"<p>מתוכנן: הסכומים ייכנסו למצב שלך כשיגיע {esc(month_label(r.period))}.</p>" if is_planned(r.period) else "")
            + cushion_html(safety) + "</div>")
 
     facts = [("נטו", format_money(r.household_net))]

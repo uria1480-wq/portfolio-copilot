@@ -5,7 +5,7 @@ import pytest
 
 from portfolio_copilot import documents
 from portfolio_copilot.db import Store
-from portfolio_copilot.documents import (Payslip, check_payslip, detect_doc_type, extract_payslip,
+from portfolio_copilot.documents import (Payslip, check_payslip, decode_legacy_hebrew, detect_doc_type, extract_payslip,
                                          fix_hebrew_order, read_document, redact)
 from portfolio_copilot.schemas import InvestorProfile
 
@@ -47,6 +47,49 @@ class FakeClient:
 def test_hebrew_visual_order_is_fixed():
     assert fix_hebrew_order("םולשתל 6300.00") == "6300.00 לתשלום"
     assert fix_hebrew_order("לתשלום 6300.00") == "לתשלום 6300.00"  # כבר תקין, לא נוגעים
+
+
+def test_legacy_hebrew_encoding_is_decoded():
+    """תלוש חילן: קידוד Windows-1255 שנקרא כאותיות לטיניות, ובסדר הפוך."""
+    lines = ['תלוש שכר לחודש 08/2026', 'שכר נטו 7,000.00', 'לתשלום 7,000.00', 'קופות גמל בהסכם']
+    visual = "\n".join(line[::-1] for line in lines)
+    garbled = visual.encode("cp1255").decode("latin-1")
+    assert detect_doc_type(garbled) is None
+    fixed = fix_hebrew_order(decode_legacy_hebrew(garbled))
+    assert "תלוש שכר לחודש" in fixed and "קופות גמל בהסכם" in fixed and detect_doc_type(fixed) == "payslip"
+    assert decode_legacy_hebrew(SLIP_TEXT) == SLIP_TEXT  # תלוש שכבר תקין לא משתנה
+
+
+# פריסה כמו בחילן, במספרים בדויים: הקופות מפוצלות לשורות, וניכויי העובד רשומים מחוץ ל"ניכויי חובה"
+FUNDS = {
+    "period": "2026-08", "gross_pay": 9000, "income_tax": 100, "national_insurance": 250, "health_tax": 50,
+    "mandatory_deductions_total": 400, "net_pay": 7900, "net_to_bank": 7900,
+    "fund_rows": [
+        {"kind": "pension", "employee": "500.00", "employer": 550}, {"kind": "severance", "employee": None, "employer": 600},
+        {"kind": "study_fund", "employee": 100, "employer": 300}, {"kind": "pension", "employee": 80.5, "employer": 90.25},
+        {"kind": "severance", "employer": 70}, {"kind": "pension", "employee": 19.5, "employer": 9.75}],
+    "funds_employee_total": 700, "funds_employer_total": 1620,
+}
+
+
+def test_fund_rows_are_summed_in_code():
+    slip = extract_payslip("טקסט", FakeClient(json.dumps(FUNDS)), "m")
+    assert (slip.pension_employee, slip.pension_employer, slip.severance_employer) == (600, 650, 670)
+    summary = documents.payslip_summary(slip)
+    assert (summary["pension_monthly_total"], summary["study_fund_monthly_total"]) == (1920, 400)
+    assert check_payslip(slip) == []
+
+
+def test_unknown_fund_kind_does_not_break_the_slip():
+    data = {**FUNDS, "fund_rows": [*FUNDS["fund_rows"], {"kind": "disability", "employee": 10, "employer": 20}]}
+    slip = extract_payslip("טקסט", FakeClient(json.dumps(data)), "m")
+    assert (slip.pension_employee, slip.pension_employer) == (600, 650)
+
+
+def test_missing_fund_row_is_flagged():
+    broken = {**FUNDS, "fund_rows": FUNDS["fund_rows"][:3]}
+    warnings = check_payslip(extract_payslip("טקסט", FakeClient(json.dumps(broken)), "m"))
+    assert any("העובד לקופות" in w for w in warnings) and any("המעסיק לקופות" in w for w in warnings)
 
 
 def test_redact_hides_ids_and_bank_details():

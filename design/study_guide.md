@@ -168,7 +168,7 @@
 ### מסלול 3: דיווח חודשי עם תלוש
 1. **העלאה:** `payslip_in.upload` קורא ל-`make_payslip_handler(store, user_id).upload` (לתלוש של בן/בת הזוג: אותו handler עם `PARTNER_PAYSLIP_OK`), משם ל-`app._read_payslip` ומשם ל-**`agent.read_payslip(path)`**, שקורא ל-**`documents.read_document(path, client, MODEL_NAME)`**:
    1. `pdf_to_text`: pdfplumber ו-`fix_hebrew_order` (אם יש יותר מילים שמתחילות באות סופית, הטקסט הפוך).
-   2. `detect_doc_type`: לפחות שתי מילות מפתח של תלוש. אחרת שגיאה "כרגע אפשר לקרוא רק תלושי שכר".
+   2. `detect_doc_type`: לפחות שתי מילות מפתח של תלוש. אחרת שגיאה "הקובץ לא זוהה כתלוש שכר".
    3. `redact`: מספרי זהות וחשבון מוחלפים ב-"[הוסתר]" **לפני** שהטקסט נשלח למודל.
    4. `extract_payslip`: LLM עם temperature=0 ו-`EXTRACT_PROMPT` ("אל תחשב ואל תנחש"), ואז `extract_json` ו-`Payslip.model_validate`. JSON שבור הופך ל-`ValueError`.
    5. `check_payslip` (ברוטו − ניכויי חובה ≈ נטו, ועוד) ו-`payslip_summary`.

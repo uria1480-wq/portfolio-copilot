@@ -319,7 +319,7 @@ PROFILE_FIELD_LABELS = {
     "employment_status": "מצב תעסוקתי",
     "monthly_net_income": "הכנסה נטו חודשית",
     "monthly_expenses": "הוצאות חודשיות",
-    "monthly_deposit": "הפקדה חודשית",
+    "monthly_deposit": "כמה אפשר להשקיע כל חודש",
     "liquid_savings": "כסף נזיל",
     "monthly_debt_payments": "החזרי חובות",
     "pension_balance": "יתרת פנסיה",

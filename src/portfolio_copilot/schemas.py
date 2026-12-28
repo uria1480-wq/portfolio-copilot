@@ -230,7 +230,7 @@ INTERVIEW_FIELDS = ("marital_status", "children_count", "spouse_monthly_net_inco
                     "other_assets", "investment_goal", "investment_horizon_years")
 
 # על אילו שדות אפשר לענות "לא יודע" ועל אילו "אין"
-UNKNOWN_ALLOWED = ("employment_status", *AMOUNT_FIELDS, "investment_goal")
+UNKNOWN_ALLOWED = ("employment_status", *AMOUNT_FIELDS, "monthly_deposit", "investment_goal")
 NONE_ALLOWED = ("children_count", *AMOUNT_FIELDS, "investment_goal")
 GOAL_NONE_TEXT = "אין יעד מוגדר"
 

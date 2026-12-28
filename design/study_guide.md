@@ -94,7 +94,7 @@
 - **איך בודקים:** `tests/test_agent_flow.py`, עם `FakeClient` שמחזיר רצף תשובות קבוע מראש. נבדקים גם עצירה של לולאה אינסופית, חיתוך ל-20 הודעות ו-`max_tokens` בכל קריאה.
 
 ### 7. `documents.py`: קריאת תלוש
-- **מה הוא עושה:** PDF הופך לטקסט (pdfplumber), עברית הפוכה מתוקנת (bidi), ת"ז וחשבון בנק מוסתרים, ה-LLM ממפה לסכמת `Payslip`, ובסוף בדיקות חשבון בקוד.
+- **מה הוא עושה:** PDF הופך לטקסט (pdfplumber), עברית הפוכה מתוקנת (bidi), ת"ז, חשבון בנק, שם העובד ומספר העובד מוסתרים, ה-LLM ממפה לסכמת `Payslip`, ובסוף בדיקות חשבון בקוד.
 - **מה נכנס:** נתיב לקובץ, ו-client ושם מודל שמגיעים מ-`agent.read_payslip`.
 - **מה יוצא:** `{"doc_type", "period", "data", "summary", "warnings"}`. `summary` (נטו לבנק, סך פנסיה, סך השתלמות) ממלא את השדות, ו-`warnings` מוצגות מתחת להודעת הקריאה (`ui.payslip_status_html`).
 - **מי קורא לו:** `agent.read_payslip`.
@@ -168,9 +168,9 @@
 ### מסלול 3: דיווח חודשי עם תלוש
 1. **העלאה:** `payslip_in.upload` קורא ל-`make_payslip_handler(store, user_id).upload` (לתלוש של בן/בת הזוג: אותו handler עם `PARTNER_PAYSLIP_OK`), משם ל-`app._read_payslip` ומשם ל-**`agent.read_payslip(path)`**, שקורא ל-**`documents.read_document(path, client, MODEL_NAME)`**:
    1. `pdf_to_text`: pdfplumber ו-`fix_hebrew_order` (אם יש יותר מילים שמתחילות באות סופית, הטקסט הפוך).
-   2. `detect_doc_type`: לפחות שתי מילות מפתח של תלוש. אחרת שגיאה "הקובץ לא זוהה כתלוש שכר".
-   3. `redact`: מספרי זהות וחשבון מוחלפים ב-"[הוסתר]" **לפני** שהטקסט נשלח למודל.
-   4. `extract_payslip`: LLM עם temperature=0 ו-`EXTRACT_PROMPT` ("אל תחשב ואל תנחש"), ואז `extract_json` ו-`Payslip.model_validate`. JSON שבור הופך ל-`ValueError`.
+   2. `has_payroll_words`: לפחות שלוש מילים של שכר. אחרת שגיאה "הקובץ לא זוהה כתלוש שכר", והקובץ לא נשלח ל-LLM.
+   3. `redact`: מספרי זהות וחשבון, שם העובד ומספר העובד מוחלפים ב-"[הוסתר]" **לפני** שהטקסט נשלח למודל.
+   4. `extract_payslip`: LLM עם temperature=0 ו-`EXTRACT_PROMPT` ("אל תחשב ואל תנחש"), ואז `extract_json` ו-`Payslip.model_validate`. JSON שבור הופך ל-`ValueError`. ה-LLM גם אומר אם זה תלוש (`is_payslip`), ולכן גם מבנה לא מוכר נקרא. את שורות הקופות מחבר הקוד (`sum_fund_rows`).
    5. `check_payslip` (ברוטו − ניכויי חובה ≈ נטו, ועוד) ו-`payslip_summary`.
 2. `store.save_document`. השדות נטו, פנסיה והשתלמות מתמלאים. **`ui.payslip_status_html`** מציג את הודעת הקריאה, ומתחתיה את האזהרות של `check_payslip`, אם יש (למשל "ברוטו פחות ניכויי חובה לא שווה לנטו"). המשתמש **יכול לתקן** לפני החישוב.
 3. **חישוב:** `salary_btn.click` קורא ל-`make_monthly_handler(...).run`:

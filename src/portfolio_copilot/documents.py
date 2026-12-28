@@ -55,12 +55,42 @@ def pdf_to_text(path: str | Path) -> str:
 
 
 # --- 2. הסתרת פרטים מזהים ---
-SENSITIVE_LABELS = r"(מספר זהות|ת\.ז\.?|חשבון|בנק|סניף|תיק ניכויים|מספר תאגיד|תיק בי''?ל)"
+SENSITIVE_LABELS = r"(?<![לב])(מספר זהות|ת\.ז\.?|חשבון|בנק|סניף|תיק ניכויים|מספר תאגיד|תיק בי''?ל)"
+# "סכום בבנק 11,100" ו"להעברה לחשבון 6213" הם הנטו, לא מספר חשבון. כאן מסתירים רק מה שנראה כמו חשבון
+ACCOUNT_AFTER_TO = re.compile(r"([לב](?:חשבון|בנק|סניף))\s*:?\s*(?:\d+[/\-][\d/\-]+|\d{6,})(?![.,]?\d)")
+
+
+EMPLOYEE_NUMBER = re.compile(r"((?:מספר|מס['.]?)\s*ה?עובד|עובד\s+מס(?:פר|['.])?)\s*:?\s*(\d+)")
+# שם אחרי תווית, עד התווית הבאה. "שם" לבד רק עם נקודתיים, כדי לא לתפוס "שם הקופה"
+_NEXT_LABEL = r"(?:מספר|מס|ת\.ז|תלוש|ל?חודש|מחלקה|תאריך|כתובת|חברה|דרגה|מצב|תפקיד|בנק|שכר|משרה|ותק|תחילת)(?![א-ת])"
+EMPLOYEE_NAME = re.compile(
+    r"(שם\s+ה?עובדת?|שם\s+(?:משפחה|פרטי)|לכבוד|(?<![א-ת])שם(?=\s*:))\s*:?[ \t]*"
+    rf"((?:(?!{_NEXT_LABEL})[א-ת][א-ת'\"\-]*[ \t]*){{1,4}})")
+# חילן: שורה של שם ומספר עובד בלי תווית ("לוי דנה 12345", לפעמים צמוד), ממש מעל פרטי הבנק
+UNLABELED_EMPLOYEE = re.compile(
+    r"^[ \t]*([א-ת][א-ת '\"\-]*?)[ \t]*(\d{3,7})[ \t]*$(?=\n[ \t]*פרטי\s*חשבון)", re.M)
+HIDDEN = "[הוסתר]"
+
+
+def _hide_employee(text: str) -> str:
+    """מסתיר את שם העובד ומספר העובד, גם במקומות אחרים בתלוש שבהם הם חוזרים."""
+    unlabeled = [part.strip() for m in UNLABELED_EMPLOYEE.finditer(text) for part in m.group(0, 1, 2)]
+    labeled = [m.group(2).strip() for pattern in (EMPLOYEE_NUMBER, EMPLOYEE_NAME) for m in pattern.finditer(text)]
+    text = UNLABELED_EMPLOYEE.sub(HIDDEN, text)
+    text = EMPLOYEE_NUMBER.sub(rf"\1: {HIDDEN}", text)
+    text = EMPLOYEE_NAME.sub(rf"\1: {HIDDEN} ", text)
+    # ערך קצר לא מוחלף בשאר הטקסט, כי הוא עלול להיות גם סכום
+    for value in sorted({v for v in unlabeled + labeled if len(v) >= 5}, key=len, reverse=True):
+        text = re.sub(rf"(?<![\dא-ת.,]){re.escape(value)}(?![\dא-ת]|[.,]\d)", HIDDEN, text)
+    return text
 
 
 def redact(text: str) -> str:
-    text = re.sub(rf"{SENSITIVE_LABELS}\s*:?\s*[\d/\-]{{3,}}", r"\1: [הוסתר]", text)
-    text = re.sub(r"\b\d{8,}\b", "[הוסתר]", text)  # מספר ארוך שנשאר (ת"ז, חשבון)
+    """מסתיר ת"ז, חשבון בנק, שם העובד ומספר העובד לפני שהטקסט נשלח ל-LLM."""
+    text = re.sub(rf"{SENSITIVE_LABELS}\s*:?\s*[\d/\-]{{3,}}", rf"\1: {HIDDEN}", text)
+    text = ACCOUNT_AFTER_TO.sub(rf"\1: {HIDDEN}", text)
+    text = _hide_employee(text)
+    text = re.sub(r"\b\d{8,}\b", HIDDEN, text)  # מספר ארוך שנשאר (ת"ז, חשבון)
     return text
 
 
@@ -85,6 +115,8 @@ class FundRow(BaseModel):
 class Payslip(BaseModel):
     """שדות מתלוש שכר ישראלי. כל סכום בשקלים לחודש. null אם לא מופיע בתלוש."""
 
+    is_payslip: Optional[bool] = Field(default=None, description=(
+        "true אם זה תלוש שכר חודשי של עובד, מכל סוג. false לכל מסמך אחר (דוח פנסיה, טופס 106, חוזה וכו')"))
     period: Optional[str] = Field(default=None, description="חודש התלוש בפורמט YYYY-MM")
     employer: Optional[str] = Field(default=None, description="שם המעסיק")
     gross_pay: Optional[float] = Field(default=None, description='סה"כ תשלומים (ברוטו), בלי שווי למס')
@@ -94,6 +126,8 @@ class Payslip(BaseModel):
     health_tax: Optional[float] = Field(default=None, description="מס בריאות")
     pension_employee: Optional[float] = Field(default=None, description="הפרשת עובד לפנסיה/גמל")
     study_fund_employee: Optional[float] = Field(default=None, description="הפרשת עובד לקרן השתלמות")
+    budgetary_pension_employee: Optional[float] = Field(default=None, description=(
+        "ניכוי העובד לפנסיה תקציבית (עובדי מדינה). לא חלק מ-pension_employee ולא שורה ב-fund_rows"))
     mandatory_deductions_total: Optional[float] = Field(default=None, description='סה"כ ניכויי חובה')
     net_pay: Optional[float] = Field(default=None, description="שכר נטו")
     voluntary_deductions_total: Optional[float] = Field(default=None, description='סה"כ ניכויי רשות')
@@ -132,6 +166,7 @@ EXTRACT_PROMPT = """אתה מחלץ נתונים מתלוש שכר ישראלי.
 - סכומים כמספרים בלבד, בלי ₪ ובלי פסיקים.
 - השתמש בנתוני החודש הנוכחי ולא בעמודת "נתונים מצטברים".
 - "גמל מעסיק" או "תגמולי מעסיק" הם pension_employer. "פיצויים" הם severance_employer.
+- השמות משתנים בין תלושים: "סכום בבנק", "נטו לתשלום" או "סכום להעברה" הם net_to_bank, ו"ניכוי חובה" הוא ניכויי חובה.
 - הפרשת העובד לפנסיה מופיעה בדרך כלל בניכויי החובה בשם הקרן (מבטחים, מגדל, הראל, כלל וכו').
 - אם יש טבלת קופות, העתק כל שורה בנפרד ל-fund_rows, גם כשאותה קופה מופיעה כמה פעמים. אל תחבר שורות.
   "קצבה" או "תג." הם pension, "פיצויים" הם severance (רק מעסיק), "קרן השתלמות" היא study_fund.
@@ -193,7 +228,7 @@ def check_payslip(p: Payslip) -> list[str]:
     if p.net_pay is None and p.net_to_bank is None:
         warnings.append("לא נמצא שכר נטו")
     # יש תלושים שבהם ניכויי העובד לקופות כלולים ב"ניכויי חובה", ויש (חילן) שהם רשומים בנפרד. שניהם תקינים
-    funds = (p.pension_employee or 0) + (p.study_fund_employee or 0)
+    funds = (p.pension_employee or 0) + (p.study_fund_employee or 0) + (p.budgetary_pension_employee or 0)
     if p.gross_pay is not None and p.mandatory_deductions_total is not None and p.net_pay is not None:
         after_mandatory = p.gross_pay - p.mandatory_deductions_total
         if not (_close(after_mandatory, p.net_pay) or _close(after_mandatory - funds, p.net_pay)):
@@ -216,7 +251,7 @@ def check_payslip(p: Payslip) -> list[str]:
 
 
 def payslip_summary(p: Payslip) -> dict:
-    """מה שהסוכן צריך לשיחה: הכנסה פנויה וחיסכון פנסיוני חודשי."""
+    """מה שהסוכן צריך לשיחה: הכנסה פנויה וחיסכון פנסיוני חודשי. ניכוי לפנסיה תקציבית לא נצבר בקרן, ולכן לא נספר."""
     def total(*xs):
         vals = [x for x in xs if x is not None]
         return round(sum(vals), 2) if vals else None
@@ -234,23 +269,28 @@ def payslip_summary(p: Payslip) -> dict:
 
 
 # --- הכל יחד ---
-PAYSLIP_HINTS = ("תלוש", "שכר נטו", "ניכויי חובה", "נכויי חובה", "לתשלום")
+PAYROLL_WORDS = ("תלוש", "שכר", "משכורת", "ברוטו", "נטו", "ניכוי", "נכוי", "פנסיה", "גמל", "השתלמות", "פיצויים",
+                 "מס הכנסה", "ביטוח לאומי", "ב.לאומי", "מס בריאות", "לתשלום", "סכום בבנק")
+MIN_PAYROLL_WORDS = 3
+NOT_A_PAYSLIP_MSG = "הקובץ לא זוהה כתלוש שכר. כרגע אפשר לקרוא רק תלושי שכר."
 
 
-def detect_doc_type(text: str) -> str | None:
-    if sum(h in text for h in PAYSLIP_HINTS) >= 2:
-        return "payslip"
-    return None
+def has_payroll_words(text: str) -> bool:
+    """סינון לפני ה-LLM: קובץ בלי מילים של שכר (למשל מכתב רפואי) לא נשלח אליו. אם זה באמת תלוש, מחליט ה-LLM
+    (Payslip.is_payslip), כדי שגם תלוש במבנה לא מוכר ייקרא."""
+    return sum(word in text for word in PAYROLL_WORDS) >= MIN_PAYROLL_WORDS
 
 
 def read_document(path: str | Path, client, model: str) -> dict:
     text = pdf_to_text(path)
-    doc_type = detect_doc_type(text)
-    if doc_type != "payslip":
-        raise ValueError("הקובץ לא זוהה כתלוש שכר. כרגע אפשר לקרוא רק תלושי שכר.")
+    if not has_payroll_words(text):
+        raise ValueError(NOT_A_PAYSLIP_MSG)
     slip = extract_payslip(redact(text), client, model)
+    nothing_read = slip.is_payslip is None and slip.net_pay is None and slip.net_to_bank is None
+    if slip.is_payslip is False or nothing_read:
+        raise ValueError(NOT_A_PAYSLIP_MSG)
     return {
-        "doc_type": doc_type,
+        "doc_type": "payslip",
         "period": slip.period,
         "data": slip.model_dump(),
         "summary": payslip_summary(slip),

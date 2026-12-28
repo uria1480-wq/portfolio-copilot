@@ -12,7 +12,7 @@ from portfolio_copilot.db import Store
 from portfolio_copilot.intake import (FORM_FIELDS, GOAL_CHOICES, MAX_FREE_TEXT, apply_details, apply_form,
                                       details_warnings, form_values, texts_for_llm)
 from portfolio_copilot.monthly import (can_report, default_savings_percent, emergency_deposited, is_planned,
-                                       month_choices, monthly_report)
+                                       is_too_old, month_choices, monthly_report)
 from portfolio_copilot.proposal import build_proposal
 from portfolio_copilot.schemas import (CHILDREN_STATUSES, EMPLOYMENT_OPTIONS, MARITAL_OPTIONS, MAX_LIFE_STAGE_TEXT, 
                                        PARTNERED_STATUSES, UNKNOWN_ALLOWED, InvestorProfile, current_month)
@@ -269,10 +269,9 @@ MONTHLY_EMPTY = '<div class="pc-big"><p>אחרי החישוב יופיע כאן 
 REPLACED_MSG = "✅ הדיווח לחודש {period} עודכן במקום הקודם."
 
 
-def month_options(slip_month: str | None = None) -> list[tuple[str, str]]:
-    """בחירת חודש הדיווח: שם החודש לתצוגה, "YYYY-MM" כערך. slip_month: חודש של תלוש, גם אם הוא ישן מהרשימה."""
-    months = sorted({*month_choices(), *([slip_month] if slip_month else [])})
-    return [(month_label(m), m) for m in months]
+def month_options() -> list[tuple[str, str]]:
+    """בחירת חודש הדיווח: שם החודש לתצוגה, "YYYY-MM" כערך."""
+    return [(month_label(m), m) for m in month_choices()]
 
 
 def make_monthly_handler(store: Store, user_id: int):
@@ -300,16 +299,19 @@ def make_monthly_handler(store: Store, user_id: int):
 
 
 def _read_payslip(store: Store, user_id: int, file):
-    """קורא תלוש בקוד הקיים ושומר אותו. מחזיר (המסמך שנקרא, None) או (None, הודעת שגיאה)."""
+    """קורא תלוש בקוד הקיים ושומר אותו. מחזיר (המסמך שנקרא, None) או (None, הודעת שגיאה). תלוש ישן לא נשמר."""
     try:
         doc = read_payslip(getattr(file, "name", file))
     except Exception as e:
         return None, banner_html(f"❌ {e}")
+    if is_too_old(doc.get("period")):
+        return None, banner_html(OLD_PAYSLIP_MSG.format(period=month_label(doc["period"])))
     store.save_document(user_id, doc)
     return doc, None
 
 
 PERIOD_READ_MSG = "חודש הדיווח לפי התלוש: {period}."
+OLD_PAYSLIP_MSG = "❌ זה תלוש מ{period}. העלה תלוש מ-3 החודשים האחרונים."
 PERIOD_UNKNOWN_MSG = "לא זוהה חודש בתלוש. בחר את חודש הדיווח בעצמך."
 PAYSLIP_OK = "✅ התלוש נקרא והשדות מולאו. בדוק אותם לפני החישוב."
 PARTNER_PAYSLIP_OK = "✅ התלוש של בן/בת הזוג נקרא. האחוז יחושב על הנטו המשותף."
@@ -326,7 +328,7 @@ def make_payslip_handler(store: Store, user_id: int, success_message: str = PAYS
             return NOCHANGE(), NOCHANGE(), NOCHANGE(), NOCHANGE(), error
         s = doc["summary"]
         known = can_report(doc.get("period"))
-        period = gr.update(choices=month_options(doc["period"]), value=doc["period"]) if known else NOCHANGE()
+        period = gr.update(value=doc["period"]) if known else NOCHANGE()
         note = banner_html(PERIOD_READ_MSG.format(period=month_label(doc["period"])) if known else PERIOD_UNKNOWN_MSG)
         return (s.get("net_to_bank"), s.get("pension_monthly_total"), s.get("study_fund_monthly_total"),
                 period, payslip_status_html(success_message, doc.get("warnings")) + note)

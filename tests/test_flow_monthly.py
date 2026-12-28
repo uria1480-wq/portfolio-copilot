@@ -51,7 +51,7 @@ def test_monthly_report_with_partial_profile_lists_what_is_missing():
 
 def test_payslip_upload_fills_fields(monkeypatch):
     store, uid = new_store()
-    doc = {"doc_type": "payslip", "period": "2026-10", "data": {}, "warnings": [],
+    doc = {"doc_type": "payslip", "period": MONTHS[-2], "data": {}, "warnings": [],
            "summary": {"net_to_bank": 17200.0, "pension_monthly_total": 2100.0, "study_fund_monthly_total": 900.0}}
     monkeypatch.setattr(appmod, "read_payslip", lambda path: doc)
     net, pension, study, _, status = appmod.make_payslip_handler(store, uid)("slip.pdf")
@@ -103,11 +103,11 @@ def test_emergency_fund_is_not_requested_again_every_month():
     store, uid = new_store()
     store.save_profile(uid, complete_profile(monthly_expenses=10000, liquid_savings=30000))  # חוסר 30,000
     run = appmod.make_monthly_handler(store, uid)
-    for month in MONTHS[:6]:
-        run(40000, 0, 0, "סכום קבוע בשקלים", 5000, period=month)
+    for month in MONTHS[-4:-1]:
+        run(40000, 0, 0, "סכום קבוע בשקלים", 10000, period=month)
     events = store.list_salary_events(uid)
-    assert [e["allocation"]["emergency_amount"] for e in reversed(events)] == [5000] * 6
-    html = run(40000, 0, 0, "סכום קבוע בשקלים", 5000)  # חודש 7: החוסר מולא
+    assert [e["allocation"]["emergency_amount"] for e in reversed(events)] == [10000] * 3
+    html = run(40000, 0, 0, "סכום קבוע בשקלים", 5000)  # חודש 4: החוסר מולא
     assert store.list_salary_events(uid)[0]["allocation"]["emergency_amount"] == 0
     assert "קרן החירום מלאה" in html
 
@@ -150,7 +150,7 @@ def test_married_monthly_report_with_and_without_partner_net():
 
 def test_partner_payslip_fills_partner_net_and_rejects_non_payslip(monkeypatch):
     store, uid = new_store()
-    slip = {"doc_type": "payslip", "period": "2026-10", "data": {}, "warnings": [],
+    slip = {"doc_type": "payslip", "period": MONTHS[-2], "data": {}, "warnings": [],
             "summary": {"net_to_bank": 15500.0, "pension_monthly_total": 1900.0, "study_fund_monthly_total": 700.0}}
     monkeypatch.setattr(appmod, "read_payslip", lambda path: slip)
     net, pension, study, _, status = appmod.make_payslip_handler(store, uid, appmod.PARTNER_PAYSLIP_OK)("partner.pdf")
@@ -281,15 +281,26 @@ def test_month_choices_cross_the_year():
     assert len(choices) == 16 and choices[-1] == "2027-12"
 
 
-@pytest.mark.parametrize("period, known", [(MONTHS[-2], True), ("2019-01", True), ("2099-01", False), ("08/2024", False), (None, False)])
+@pytest.mark.parametrize("period, known", [(MONTHS[-2], True), ("2099-01", False), ("08/2024", False), (None, False)])
 def test_payslip_sets_the_report_month(monkeypatch, period, known):
     store, uid = new_store()
     doc = {"doc_type": "payslip", "period": period, "data": {}, "warnings": [], "summary": {"net_to_bank": 1.0}}
     monkeypatch.setattr(appmod, "read_payslip", lambda path: doc)
     *_, month, status = appmod.make_payslip_handler(store, uid)("slip.pdf")
     assert month.get("value") == (period if known else None) and ("לא זוהה חודש" in status) is not known
-    if known:  # גם חודש ישן מהרשימה נוסף אליה, כדי שאפשר יהיה לבחור בו
-        assert period in [value for _, value in month["choices"]]
+
+
+@pytest.mark.parametrize("message", [appmod.PAYSLIP_OK, appmod.PARTNER_PAYSLIP_OK])
+def test_old_payslip_is_not_filled_or_saved(monkeypatch, message):
+    store, uid = new_store()
+    doc = {"doc_type": "payslip", "period": "2024-08", "data": {}, "warnings": [], "summary": {"net_to_bank": 1.0}}
+    monkeypatch.setattr(appmod, "read_payslip", lambda path: doc)
+    *fields, status = appmod.make_payslip_handler(store, uid, message)("slip.pdf")
+    assert "זה תלוש מאוגוסט 2024. העלה תלוש מ-3 החודשים האחרונים." in status and "התלוש נקרא" not in status
+    assert fields == [appmod.NOCHANGE()] * 4 or all("value" not in f for f in fields)
+    assert store.conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 0
+    assert "אפשר לדווח" in appmod.make_monthly_handler(store, uid)(
+        13000, 0, 0, "סכום קבוע בשקלים", 1000, period="2024-08")
 
 
 # ---------- דיווח על חודש שעוד לא הגיע ----------
@@ -407,7 +418,7 @@ def test_report_button_refreshes_dashboard():
 def test_payslip_warnings_are_shown_under_the_reading_result(monkeypatch, message):
     store, uid = new_store()
     warnings = ["ברוטו פחות ניכויי חובה לא שווה לנטו", "חודש התלוש לא בפורמט YYYY-MM"]
-    doc = {"doc_type": "payslip", "period": "2026-10", "data": {}, "warnings": warnings,
+    doc = {"doc_type": "payslip", "period": MONTHS[-2], "data": {}, "warnings": warnings,
            "summary": {"net_to_bank": 17200.0, "pension_monthly_total": 2100.0, "study_fund_monthly_total": 900.0}}
     monkeypatch.setattr(appmod, "read_payslip", lambda path: doc)
     net, *_, status = appmod.make_payslip_handler(store, uid, message)("slip.pdf")
@@ -418,7 +429,7 @@ def test_payslip_warnings_are_shown_under_the_reading_result(monkeypatch, messag
 
 def test_payslip_without_warnings_shows_no_warning_box(monkeypatch):
     store, uid = new_store()
-    doc = {"doc_type": "payslip", "period": "2026-10", "data": {}, "warnings": [],
+    doc = {"doc_type": "payslip", "period": MONTHS[-2], "data": {}, "warnings": [],
            "summary": {"net_to_bank": 1.0, "pension_monthly_total": None, "study_fund_monthly_total": None}}
     monkeypatch.setattr(appmod, "read_payslip", lambda path: doc)
     *_, status = appmod.make_payslip_handler(store, uid)("slip.pdf")

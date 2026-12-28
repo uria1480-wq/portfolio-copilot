@@ -59,8 +59,13 @@ def month_choices(today: date | None = None) -> list[str]:
 
 
 def can_report(period: str | None, today: date | None = None) -> bool:
-    """חודש תקין לדיווח: כל חודש שעבר (תלוש יכול להיות ישן), ועד שנה קדימה."""
-    return bool(re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", period or "")) and period <= month_choices(today)[-1]
+    """חודש שאפשר לדווח עליו: אחד מהחודשים שברשימה."""
+    return period in month_choices(today)
+
+
+def is_too_old(period: str | None, today: date | None = None) -> bool:
+    """חודש תקין שלפני הרשימה. הכסף שלו כבר כלול בסכומים מההיכרות, ולכן תלוש כזה לא נקלט."""
+    return bool(re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", period or "")) and period < month_choices(today)[0]
 
 
 def is_planned(period: str | None, today: date | None = None) -> bool:
@@ -214,7 +219,7 @@ def monthly_report(profile: InvestorProfile, net: float, pension: float | None, 
     today = today or date.today()
     period = period or current_month(today)
     if not can_report(period, today):
-        raise ValueError(f"אפשר לדווח על חודש שעבר, על החודש הנוכחי או עד {MONTHS_AHEAD} חודשים קדימה")
+        raise ValueError(f"אפשר לדווח מ-{MONTHS_BACK} חודשים אחורה ועד {MONTHS_AHEAD} חודשים קדימה")
     if not profile.is_partnered():
         # השדות לא מוצגים למי שלא נשוי/בזוגיות, אז ערכים שנשארו בהם לא נספרים
         partner_net = partner_pension = partner_study_fund = None

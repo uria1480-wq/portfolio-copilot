@@ -4,7 +4,7 @@
 לא קורא אחזקות, מחירים, דוחות קרנות או תלושים, ולא את תשובות הטופס הישן או את ההזנה הידנית הישנה.
 הפרופיל לא משתנה: מה שנוסף מהדיווחים מוצג בנפרד, עם מקור "דיווח חודשי".
 """
-from portfolio_copilot.schemas import InvestorProfile, format_money
+from portfolio_copilot.schemas import InvestorProfile, current_month, format_money
 
 SOURCE_INTERVIEW = "ראיון"
 SOURCE_MONTHLY = "דיווח חודשי"
@@ -36,7 +36,8 @@ SECTIONS = [
         ("investment_horizon_years", "אופק השקעה", "years"),
     ]),
 ]
-ASSET_KEYS = ("liquid_savings", "pension_balance", "study_fund_balance", "other_assets")
+INVESTED_KEY = "invested"  # מחושב מהדיווחים, לא שדה בפרופיל
+ASSET_KEYS = ("liquid_savings", INVESTED_KEY, "pension_balance", "study_fund_balance", "other_assets")
 
 
 def format_value(kind: str, value) -> str:
@@ -63,10 +64,18 @@ def _sum(history: list[dict], key: str, fallback: str) -> float:
     return round(sum(float(e.get(key, e.get(fallback)) or 0) for e in history), 2)
 
 
+def invested_in_reports(reports: list[dict]) -> float:
+    """כמה כסף הושקע בדיווחים: מה שחולק לפי התמהיל, בלי החלק של קרן החירום ובלי סכום שלא חולק (חסרו נתונים).
+    חודש שעוד לא הגיע לא נספר. רשומות ישנות בלי allocation נספרות כ-0."""
+    return round(sum(float(line["amount"]) for e in reports if (e.get("period") or "") <= current_month()
+                     for line in (e.get("allocation") or {}).get("lines") or []), 2)
+
+
 def monthly_additions(history: list[dict]) -> dict:
-    """כמה נוסף מהדיווחים החודשיים: לנזיל כל מה שהופקד, לפנסיה ולהשתלמות ההפקדות של שני בני הזוג."""
+    """כמה נוסף מהדיווחים החודשיים: לנזיל מה שהופקד ולא הושקע (קרן החירום), לפנסיה ולהשתלמות ההפקדות של שני
+    בני הזוג."""
     return {
-        "liquid_savings": _sum(history, "set_aside", "set_aside"),
+        "liquid_savings": round(_sum(history, "set_aside", "set_aside") - invested_in_reports(history), 2),
         "pension_balance": _sum(history, "total_pension", "pension_contributions"),
         "study_fund_balance": _sum(history, "total_study_fund", "study_fund_contributions"),
     }
@@ -104,10 +113,20 @@ def _add_monthly(row: dict, added: float) -> None:
     row["detail"] = f"{format_value('money', base)} מהראיון + {format_value('money', added)} מדיווחים חודשיים"
 
 
-def build_situation(profile: InvestorProfile, history: list[dict] | None = None) -> dict:
+def _invested_row(invested: float) -> dict:
+    row = _row(INVESTED_KEY, "כסף בהשקעה", "money", invested, SOURCE_MONTHLY)
+    row["detail"] = "מהדיווחים החודשיים, בלי רווח או הפסד"
+    return row
+
+
+def build_situation(profile: InvestorProfile, history: list[dict] | None = None,
+                    all_reports: list[dict] | None = None) -> dict:
     """בונה את תמונת המצב לתצוגה מהפרופיל, ומוסיף לנזיל, לפנסיה ולהשתלמות את מה שהופקד בדיווחים החודשיים.
+    history: הדיווחים שעדיין לא כלולים בפרופיל. all_reports: כל הדיווחים, ל"כסף בהשקעה" (אין לו שדה בפרופיל,
+    ולכן הוא נספר גם אחרי שמירת הטופס). בלי all_reports: מ-history.
     כל ערך מהפרופיל מסומן במקור "ראיון". שדה שהמשתמש אמר עליו "לא יודע" מוצג כ-"—" עם מקור "ראיון"."""
     additions = monthly_additions(history or [])
+    invested = invested_in_reports(all_reports if all_reports is not None else history or [])
     sections, gaps = [], []
     for title, fields in SECTIONS:
         rows = []
@@ -127,12 +146,15 @@ def build_situation(profile: InvestorProfile, history: list[dict] | None = None)
                 gaps.append(f"{label}: לא נאסף בראיון")
             if additions.get(key):
                 _add_monthly(rows[-1], additions[key])
+            if key == "liquid_savings" and invested:
+                rows.append(_invested_row(invested))
         sections.append({"title": title, "rows": rows})
 
     known = [r["value"] for s in sections for r in s["rows"] if r["key"] in ASSET_KEYS and r["value"] is not None]
     return {"sections": sections, "total": round(sum(known), 2) if known else None, "gaps": gaps}
 
 
-def load_situation(store, user_id: int, history: list[dict] | None = None) -> dict:
-    """קורא מה-Store את הפרופיל, ומחזיר את תמונת המצב לתצוגה. ההיסטוריה מועברת מבחוץ."""
-    return build_situation(store.load_profile(user_id), history)
+def load_situation(store, user_id: int, history: list[dict] | None = None,
+                   all_reports: list[dict] | None = None) -> dict:
+    """קורא מה-Store את הפרופיל, ומחזיר את תמונת המצב לתצוגה. הדיווחים מועברים מבחוץ (ראו build_situation)."""
+    return build_situation(store.load_profile(user_id), history, all_reports)

@@ -143,6 +143,24 @@ def test_three_reports_add_up_with_separate_source():
     assert "דיווח חודשי" in html and "₪50,000 מהראיון + ₪12,000 מדיווחים חודשיים" in html
 
 
+def split(emergency, *invested):
+    return {"allocation": {"emergency_amount": emergency, "lines": [{"asset_class": "x", "amount": a} for a in invested]}}
+
+
+def test_invested_money_is_a_separate_row_and_not_liquid():
+    view = build_situation(BASE, [report(3000, 0, 0, **split(1000, 1500, 500))])
+    r = rows(view)
+    assert (r["liquid_savings"]["value"], r["invested"]["value"]) == (51000, 2000)
+    assert view["total"] == 53000 + 100000 + 40000 and "כסף בהשקעה" in situation_html(view)
+    assert "invested" not in rows(build_situation(BASE, [report(3000, 0, 0, **split(3000))]))
+
+
+def test_amount_that_was_not_split_stays_liquid():
+    r = rows(build_situation(BASE, [report(3000, 0, 0, allocation={"emergency_amount": 0, "lines": None,
+                                                                   "unallocated": 3000})]))
+    assert r["liquid_savings"]["value"] == 53000 and "invested" not in r
+
+
 def test_partner_contributions_are_included():
     married = report(5000, 2000, 800, partner_pension=1500, partner_study_fund=600, total_pension=3500,
                      total_study_fund=1400)

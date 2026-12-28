@@ -20,7 +20,7 @@ from pydantic import BaseModel, field_validator
 
 from portfolio_copilot.proposal import (AGE_CAP_BASE, AllocationLine, Proposal, _mix, _split, allocation_percents,
                                         emergency_target_months, equity_percent, group_totals)
-from portfolio_copilot.restrictions import (ASSET_CLASSES, EQUITY_CLASSES, MONEY_MARKET, apply_restrictions,
+from portfolio_copilot.restrictions import (ASSET_CLASSES, EQUITY_CLASSES, apply_restrictions,
                                             blocked_classes, blocked_groups, emergency_asset_class)
 from portfolio_copilot.schemas import InvestorProfile, format_money
 
@@ -389,11 +389,6 @@ def approved_adjustments(store, user_id: int) -> ProposalAdjustments | None:
         return ProposalAdjustments.model_validate(record.get("adjustments"))
     except Exception:  # noqa: BLE001
         return None
-
-
-def active_proposal(base: Proposal, profile: InvestorProfile, approved: ProposalAdjustments | None) -> Proposal:
-    """ההצעה שבתוקף: המותאמת אם יש התאמה מאושרת (מוחלת מחדש על הפרופיל הנוכחי), אחרת הבסיסית."""
-    return apply_adjustments(base, profile, approved) if approved else base
 
 
 PENDING, APPROVED, NONE = "pending", "approved", "none"

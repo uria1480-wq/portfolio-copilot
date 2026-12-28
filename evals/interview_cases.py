@@ -53,7 +53,7 @@ def cases(today: date) -> list[Case]:
              {"spouse_monthly_net_income": 9000}, profile={"marital_status": "נשוי"}),
         Case("בן זוג לא עובד", "כמה בן הזוג שלך מרוויח נטו בחודש?", "בעלי לא עובד כרגע",
              {"spouse_monthly_net_income": 0}, profile={"marital_status": "נשוי"}),
-        Case("מצב תעסוקתי חופשי", "מה המצב התעסוקתי שלך?", "אני שכיר בהייטק", {"employment_status": "שכיר/ה"},
+        Case("מצב תעסוקתי חופשי", "מה המצב התעסוקתי שלך?", "אני שכיר בהייטק", {"employment_status": ["שכיר/ה"]},
              clear=("employment_status",)),
         Case("נטו בניסוח חופשי", "כמה נכנס לך נטו בחודש?", "בערך 18 אלף נטו", {"monthly_net_income": 18000},
              clear=("monthly_net_income",)),

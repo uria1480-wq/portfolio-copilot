@@ -9,7 +9,6 @@
 יציאה עם קוד 1 אם אינווריאנט כלשהו נשבר.
 """
 import argparse
-import json
 import sys
 import time
 from datetime import date

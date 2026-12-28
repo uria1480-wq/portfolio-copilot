@@ -9,7 +9,6 @@ from portfolio_copilot import documents
 from portfolio_copilot.db import Store
 from portfolio_copilot.documents import (Payslip, check_payslip, decode_legacy_hebrew, extract_payslip, fix_hebrew_order,
                                          has_payroll_words, read_document, redact)
-from portfolio_copilot.schemas import InvestorProfile
 
 sys.path.append(str(Path(__file__).parents[1] / "evals"))
 from payslip_cases import CASES, SUMMARY_FIELDS  # noqa: E402

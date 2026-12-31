@@ -103,13 +103,12 @@ def test_tabs_and_only_needed_buttons():
     assert buttons["נכון, הוסף לפרופיל"].parent.visible is False
 
 
-def test_save_moves_to_picture_only_when_nothing_is_left_to_do():
-    saved, failed = appmod.banner_html(appmod.FORM_SAVED_MSG), appmod.banner_html(appmod.DETAILS_FAILED_MSG)
-    assert appmod.next_tab(saved, None).selected == "picture"
-    assert appmod.next_tab(appmod.banner_html(appmod.DETAILS_APPROVED_MSG), None).selected == "picture"
-    for status, pending in ((saved, object()), (failed, None), ("", None),
-                            (appmod.form_errors_html({"age": "צריך למלא"}), None)):
-        assert not isinstance(appmod.next_tab(status, pending), appmod.gr.Tabs)
+def test_save_moves_to_picture_unless_there_is_a_risk_note():
+    for message in appmod.FORM_IS_SAVED:
+        assert appmod.next_tab(appmod.banner_html(message), None).selected == "picture"
+        assert not isinstance(appmod.next_tab(appmod.banner_html(message), "key"), appmod.gr.Tabs)
+    for status in ("", appmod.form_errors_html({"age": "צריך למלא"}), appmod.banner_html(appmod.DETAILS_REJECTED_MSG)):
+        assert not isinstance(appmod.next_tab(status, None), appmod.gr.Tabs)
 
 
 def test_app_does_not_see_llm_client_or_model_name():

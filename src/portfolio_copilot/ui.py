@@ -7,6 +7,7 @@ from portfolio_copilot.intake import IntakeDetails
 from portfolio_copilot.monthly import MonthlyReport, history_row, is_planned
 from portfolio_copilot.proposal import Proposal, SafetySection
 from portfolio_copilot.restrictions import restriction_text
+from portfolio_copilot.risk_fit import RiskFit
 from portfolio_copilot.schemas import Goal, IncomeSource, InvestorProfile, format_money
 from portfolio_copilot.situation import ASSET_KEYS
 
@@ -95,7 +96,7 @@ footer { display: none !important; }
 .pc-suggest { border-radius: 22px !important; font-size: 14.5px !important; }
 .gradio-container button.pc-next { width: 100%; margin-top: 12px; }
 .gradio-container .pc-panel .row.pc-top-row { align-items: start; }
-#pc-proposal, #pc-report { scroll-margin-top: 16px; }
+#pc-proposal, #pc-report, #pc-risk-note, #pc-risk-level, #pc-waiting { scroll-margin-top: 16px; }
 .pc-line { justify-content: space-between; align-items: center; }
 .pc-line > :last-child { flex: 0 0 180px !important; min-width: 0 !important; }
 @media (min-width: 900px) { .pc-side { position: sticky; top: 16px; } }
@@ -473,6 +474,17 @@ def _card(title: str, inner: str) -> str:
 
 def _bullets(items) -> str:
     return "<ul>" + "".join(f"<li>{esc(i)}</li>" for i in items) + "</ul>"
+
+
+def waiting_html(message: str) -> str:
+    """תזכורת בראש "מצב והצעה" על משהו שנשאר פתוח בהיכרות. ריק = אין."""
+    return f'<div id="pc-waiting"><div class="pc-banner pc-banner-warn">{esc(message)}</div></div>' if message else ""
+
+
+def risk_fit_html(fit: RiskFit) -> str:
+    """כרטיס "נקודה למחשבה". ההודעה נכתבה על ידי המודל, ולכן היא עוברת escape. השורה שמתחתיה קבועה בקוד."""
+    return _card("נקודה למחשבה", f'<p>{esc(fit.message)}</p>'
+                 '<div class="pc-empty">זו הערה בלבד ולא ייעוץ. ההחלטה שלך, ושום דבר לא השתנה בפרופיל.</div>')
 
 
 NOT_COMPUTED = '<div class="pc-empty">לא חושב: חסרים נתונים (ראה "מה חסר").</div>'

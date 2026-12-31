@@ -173,6 +173,6 @@ def test_result_is_scrolled_into_view_after_it_is_shown(text, elem_id):
 
 def test_adjustment_steps_do_not_scroll():
     demo, *_ = built_demo()
-    scrolls = [d for d in demo.config["dependencies"] if "scrollIntoView" in str(d["js"])]
+    scrolls = [d for d in demo.config["dependencies"] if '"pc-proposal"' in str(d["js"]) or '"pc-report"' in str(d["js"])]
     results = [clicks(demo, button(demo, t))[0]["id"] for t in ("קבל הצעה", "חשב חלוקה")]
     assert sorted(d["trigger_after"] for d in scrolls) == sorted(results)

@@ -9,6 +9,7 @@ from portfolio_copilot.schemas import InvestorProfile
 from portfolio_copilot.adjustments import ProposalAdjustments, suggest_adjustments
 from portfolio_copilot.documents import extract_json, read_document
 from portfolio_copilot.intake import ChatTurn, IntakeDetails, chat_reply, extract_details
+from portfolio_copilot.risk_fit import RiskFit, check_risk_fit
 from portfolio_copilot.agent_tools import NO_BUY_PHRASE, PROFILE_TOOLS, run_profile_tool, run_tool, tool_specs
 from portfolio_copilot.situation import update_balances
 
@@ -52,6 +53,12 @@ def suggest_proposal_adjustments(profile: InvestorProfile, base_proposal) -> Pro
     """הצעת התאמה מה-LLM להצעה הבסיסית (adjustments.suggest_adjustments). None בכל כשל.
     ה-client ושם המודל נשארים בתוך המודול הזה."""
     return suggest_adjustments(profile, base_proposal, client, MODEL_NAME)
+
+
+def check_risk_choice(profile: InvestorProfile, base_proposal) -> RiskFit | None:
+    """האם רמת הסיכון מתאימה לאופק, ליעד ולמצב החיים (risk_fit.check_risk_fit). None בכל כשל.
+    ה-client ושם המודל נשארים בתוך המודול הזה."""
+    return check_risk_fit(profile, base_proposal, client, MODEL_NAME)
 
 
 def read_intake_text(texts: dict[str, str], profile: InvestorProfile) -> IntakeDetails | None:

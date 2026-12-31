@@ -117,10 +117,10 @@ def model_name() -> str:
     return agent.MODEL_NAME
 
 
-# ---------- הצעת התאמה (adjustments.py): קריאה אחת ל-LLM, בלי chat_step ----------
+# ---------- קריאה אחת ל-LLM בלי chat_step: הצעת התאמה (adjustments.py) ובדיקת התאמת סיכון (risk_fit.py) ----------
 @dataclass
 class Suggestion:
-    adjustments: object | None      # ProposalAdjustments אחרי ולידציה, או None
+    adjustments: object | None      # התשובה אחרי ולידציה (ProposalAdjustments או RiskFit), או None
     raw: str | None = None          # מה שהמודל החזיר בפועל, לפני ולידציה וחיתוך
     error: str | None = None        # שגיאת תקשורת (429, 5xx וכו'). None = הקריאה עברה
     llm_calls: int = 0
@@ -130,9 +130,18 @@ class Suggestion:
 def suggest_live(profile: InvestorProfile, base_proposal) -> Suggestion:
     """הצעת התאמה מ-Gemini אמיתי, דרך agent.suggest_proposal_adjustments (אותו מסלול כמו האפליקציה).
     אחרי 429 או 5xx מחכה ומנסה שוב, כמו run_turn."""
+    return _call_live(lambda: agent.suggest_proposal_adjustments(profile, base_proposal))
+
+
+def risk_fit_live(profile: InvestorProfile, base_proposal) -> Suggestion:
+    """בדיקת התאמת הסיכון מ-Gemini אמיתי, דרך agent.check_risk_choice."""
+    return _call_live(lambda: agent.check_risk_choice(profile, base_proposal))
+
+
+def _call_live(ask) -> Suggestion:
     calls = 0
     for wait in (*RATE_LIMIT_WAITS, None):
-        result = _suggest_once(profile, base_proposal)
+        result = _call_once(ask)
         calls += result.llm_calls
         if not _retryable(result.error) or wait is None:
             break
@@ -142,7 +151,7 @@ def suggest_live(profile: InvestorProfile, base_proposal) -> Suggestion:
     return result
 
 
-def _suggest_once(profile, base_proposal) -> Suggestion:
+def _call_once(ask) -> Suggestion:
     completions = agent.client.chat.completions
     original = completions.create
     seen = {"raw": None, "error": None, "calls": 0}
@@ -151,7 +160,7 @@ def _suggest_once(profile, base_proposal) -> Suggestion:
         seen["calls"] += 1
         try:
             response = original(**kwargs)
-        except Exception as e:  # noqa: BLE001 - נרשם ונזרק שוב, suggest_adjustments מחזיר None
+        except Exception as e:  # noqa: BLE001 - נרשם ונזרק שוב, והאפליקציה מחזירה None
             seen["error"] = f"{type(e).__name__}: {e}"
             raise
         seen["raw"] = response.choices[0].message.content
@@ -161,7 +170,7 @@ def _suggest_once(profile, base_proposal) -> Suggestion:
     completions.create = create
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            adj = agent.suggest_proposal_adjustments(profile, base_proposal)
+            adj = ask()
     finally:
         completions.create = original
     return Suggestion(adjustments=adj, raw=seen["raw"], error=seen["error"], llm_calls=seen["calls"],

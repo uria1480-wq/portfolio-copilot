@@ -173,7 +173,8 @@ def test_save_summarizes_an_open_chat_and_waits_for_approval(monkeypatch):
     fake = answers(monkeypatch, SUMMARY)
     new_status, *chat = on_save(status, user("אולי נעבור"), None, *BOXES)
     assert "נשאר לאשר" in new_status and chat[5] is not None
-    assert not isinstance(appmod.next_tab(new_status, None, chat[5]), appmod.gr.Tabs)
+    assert appmod.next_tab(new_status, None).selected == "picture"  # המעבר לא מחכה לאישור, והתזכורת עוברת איתו
+    assert "הסיכום של הצ" in appmod.waiting_notice(new_status, None, chat[5])
     on_save(status, [], None, *BOXES), on_save(appmod.form_errors_html({"age": "חסר"}), user("א"), None, *BOXES)
     assert len(fake.calls) == 1  # בלי שיחה, או כשהטופס לא נשמר, אין קריאה ל-LLM
 

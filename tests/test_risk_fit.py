@@ -1,6 +1,7 @@
 """בדיקת התאמת הסיכון ("נקודה למחשבה") עם מודל מזויף: השער, הסכמה, כשל, שמירת "נשאר", קידוד הנתונים והחיווט."""
 import json
 import os
+import re
 
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 os.environ.setdefault("OPENAI_BASE_URL", "http://localhost")
@@ -17,13 +18,13 @@ from test_wiring import built_demo, button, clicks, followers, run
 from portfolio_copilot import agent
 from portfolio_copilot import app as appmod
 from portfolio_copilot.agent_tools import run_tool, tool_specs
-from portfolio_copilot.intake import FORM_FIELDS
+from portfolio_copilot.intake import DEPOSIT_ABOVE_SURPLUS, FORM_FIELDS
 from portfolio_copilot.proposal import build_proposal
-from portfolio_copilot.risk_fit import (CHOICE_KEY, RISK_FIT_LONG_HORIZON_YEARS, RISK_FIT_PROMPT,
+from portfolio_copilot.risk_fit import (CHOICE_KEY, DEPOSIT_KEY, SaveNotes, RISK_FIT_LONG_HORIZON_YEARS, RISK_FIT_PROMPT,
                                         RISK_FIT_SHORT_HORIZON_YEARS, RiskFit, check_risk_fit, data_hash, is_kept,
                                         keep_choice, risk_fit_enabled, risk_fit_note, should_check)
 from portfolio_copilot.schemas import InvestorProfile
-from portfolio_copilot.ui import risk_fit_html
+from portfolio_copilot.ui import save_notes_html
 
 LONG, SHORT = RISK_FIT_LONG_HORIZON_YEARS, RISK_FIT_SHORT_HORIZON_YEARS
 
@@ -142,7 +143,7 @@ def test_kept_choice_is_not_asked_again_until_the_data_changes(change):
 
 
 def test_message_is_escaped():
-    html = risk_fit_html(fit(message="<script>x</script>"))
+    html = save_notes_html(SaveNotes(risk=fit(message="<script>x</script>"), keys={}))
     assert "<script>" not in html and "&lt;script&gt;" in html and "נקודה למחשבה" in html
 
 
@@ -156,13 +157,13 @@ def test_note_after_save_then_keep(monkeypatch):
     monkeypatch.setattr(agent, "client", fake)
     status, *_ = submit(store, uid, **RISKY)
     before, proposal = store.load_profile(uid), run_tool("get_proposal", {}, store, uid, store.load_profile(uid))
-    ask = appmod.make_risk_note_handler(store, uid)
+    ask = appmod.make_save_notes_handler(store, uid)
 
     card, html, key = ask(status)
-    assert card["visible"] is True and "אולי כדאי לחשוב שוב" in html and key == data_hash(before)
+    assert card["visible"] is True and "אולי כדאי לחשוב שוב" in html and key == {CHOICE_KEY: data_hash(before)}
     assert not isinstance(appmod.next_tab(status, key), appmod.gr.Tabs)  # נשארים מול ההערה
-    assert appmod.make_keep_risk_handler(store, uid)(key) == appmod.NO_RISK_NOTE
-    assert ask(status) == appmod.NO_RISK_NOTE and len(fake.calls) == 1
+    assert appmod.make_keep_choice_handler(store, uid)(key) == appmod.NO_NOTES
+    assert ask(status) == appmod.NO_NOTES and len(fake.calls) == 1
     assert store.load_profile(uid) == before
     assert run_tool("get_proposal", {}, store, uid, before) == proposal
     assert not any("risk" in t["function"]["name"] for t in tool_specs())
@@ -173,7 +174,7 @@ def test_failure_or_no_mismatch_continues_as_usual(monkeypatch, content):
     store, uid = new_store()
     monkeypatch.setattr(agent, "client", FakeLLM(content))
     status, *_ = submit(store, uid, **RISKY)
-    card, html, key = appmod.make_risk_note_handler(store, uid)(status)
+    card, html, key = appmod.make_save_notes_handler(store, uid)(status)
     assert card["visible"] is False and html == "" and appmod.next_tab(status, key).selected == "picture"
 
 
@@ -182,8 +183,8 @@ def test_no_call_when_not_saved(monkeypatch):
     fake = FakeLLM(answer())
     monkeypatch.setattr(agent, "client", fake)
     bad, *_ = submit(store, uid, **{**RISKY, "age": None})
-    ask = appmod.make_risk_note_handler(store, uid)
-    assert ask(bad) == ask("") == appmod.NO_RISK_NOTE and fake.calls == []
+    ask = appmod.make_save_notes_handler(store, uid)
+    assert ask(bad) == ask("") == appmod.NO_NOTES and fake.calls == []
 
 
 def test_reset_deletes_the_choice():
@@ -201,20 +202,24 @@ def step_of(demo, step, name):
             return step
 
 
+def by_id(demo, elem_id):
+    return next(b for b in demo.blocks.values() if getattr(b, "elem_id", None) == elem_id)
+
+
 def test_wiring():
     demo, *_ = built_demo()
-    card = next(b for b in demo.blocks.values() if getattr(b, "elem_id", None) == "pc-risk-note")
-    level = next(b for b in demo.blocks.values() if getattr(b, "elem_id", None) == "pc-risk-level")
-    assert card.visible is False and level.label == "רמת סיכון"
-    order = [getattr(b, "elem_id", None) or getattr(b, "label", None) for b in card.parent.children]
-    assert order.index("pc-risk-note") == len(order) - 2  # אחרי תיבות הטופס, ולפני הצ'אט
+    modal, goals = by_id(demo, "pc-modal"), by_id(demo, "pc-risk-level")
+    assert modal.visible is False and type(modal.parent).__name__ == "Blocks"  # מעל הדף, ולא בתוך לשונית
+    inside = lambda b: [b, *(d for c in getattr(b, "children", []) for d in inside(c))]
+    assert "רמת סיכון" in {getattr(b, "label", None) for b in inside(goals)}
 
     [save] = clicks(demo, button(demo, "שמור והמשך"))
+    assert save["queue"] is False and ".disabled = true" in save["js"]
     ask = step_of(demo, save, "check")
     move = step_of(demo, ask, "next_tab")
-    [scroll] = followers(demo, move)
-    assert card._id == ask["outputs"][0] and ask["outputs"][2] == move["inputs"][1]
-    assert '"pc-risk-note"' in scroll["js"] and not scroll["outputs"]
+    [free] = followers(demo, move)  # הכפתור נפתח מיד אחרי המעבר, לפני קריאת הטקסט
+    assert modal._id == ask["outputs"][0] and ask["outputs"][2] == move["inputs"][1]
+    assert free["outputs"] == [by_id(demo, "pc-save")._id] and demo.fns[free["id"]].fn()["interactive"] is True
 
     [keep] = clicks(demo, button(demo, "אני מבין, נשאר עם הבחירה שלי"))
     assert keep["inputs"] == [ask["outputs"][2]] and keep["outputs"] == ask["outputs"]
@@ -222,10 +227,32 @@ def test_wiring():
     assert demo.fns[go["id"]].fn().selected == "picture"
     [change] = clicks(demo, button(demo, "אני רוצה לשנות"))
     [back] = followers(demo, change)
-    assert change["outputs"] == ask["outputs"] and '"pc-risk-level"' in back["js"] and not back["outputs"]
-    for text in ("נכון, הוסף לפרופיל",):  # הערות חיים חדשות נכנסות באישור, ולכן בודקים גם אחריו
-        assert any(step_of(demo, d, "check") for b in demo.blocks.values() if getattr(b, "value", None) == text
-                   for d in clicks(demo, b) if demo.fns[d["id"]].fn.__qualname__.startswith("make_details"))
+    assert change["outputs"] == ask["outputs"] and "data-back" in change["js"] and "scrollIntoView" in back["js"]
+
+
+def test_save_button_is_last_after_the_chat_and_the_card():
+    demo, *_ = built_demo()
+    blocks, save = list(demo.blocks.values()), by_id(demo, "pc-save")
+    chat = next(b for b in blocks if getattr(b, "value", None) == "שלח")
+    assert save.parent.children[-1] is save and blocks.index(chat) < blocks.index(save)
+
+
+def test_deposit_above_what_is_left_uses_the_same_window(monkeypatch):
+    """האזהרה הקיימת של שדה ההפרשה, בלי כלל חדש ובלי קריאה ל-LLM."""
+    store, uid = new_store()
+    fake = FakeLLM(answer())
+    monkeypatch.setattr(agent, "client", fake)
+    typed = dict(monthly_deposit="50,000", recommended_risk_level="מאוזן", investment_horizon_years="10",
+                 investment_goal="קניית דירה")
+    status, *_ = submit(store, uid, **typed)
+    ask = appmod.make_save_notes_handler(store, uid)
+    modal, html, keys = ask(status)
+    assert modal["visible"] is True and DEPOSIT_ABOVE_SURPLUS in html and 'data-back="pc-deposit"' in html
+    assert list(keys) == [DEPOSIT_KEY] and fake.calls == []
+    appmod.make_keep_choice_handler(store, uid)(keys)
+    assert ask(status) == appmod.NO_NOTES
+    submit(store, uid, **{**typed, "monthly_deposit": "60,000"})
+    assert ask(status)[0]["visible"] is True  # סכום אחר: שואלים שוב
 
 
 # ---------- כל השרשרת של "שמור והמשך", דרך החיווט של האפליקציה ----------
@@ -252,6 +279,9 @@ class Page:
 
     def click(self, step):
         while step:
+            if step["js"] == appmod.START_SAVE_JS:  # הדפדפן שולח את מזהה הכרטיס שמוצג עכשיו
+                shown = [re.search('data-shown="(.*?)"', v) for v in self.values.values() if isinstance(v, str)]
+                self.values[step["inputs"][0]] = next((m[1] for m in shown if m), "")
             if step["backend_fn"]:
                 out = run(self.demo, step, *[self._value(i) for i in step["inputs"]])
                 for target, value in zip(step["outputs"], out if len(step["outputs"]) > 1 else [out]):
@@ -285,7 +315,12 @@ STRONG = answer(direction="too_aggressive")
 MATCH = answer(mismatch="none", direction="none", message="")
 
 
-def save_page(monkeypatch, risk, text, details=NOTES_ONLY):
+def blur_step(demo):
+    """היציאה מתיבת "שלב בחיים": אז הטקסט נקרא."""
+    return next(d for d in demo.config["dependencies"] if ("blur" in [t[1] for t in d["targets"]]))
+
+
+def save_page(monkeypatch, risk, text, details=NOTES_ONLY, read_first=False):
     """הדף אחרי מילוי הטופס של המקרה שדווח ולחיצה על "שמור והמשך"."""
     demo, store, uid = built_demo()
     store.reset_user(uid)
@@ -293,9 +328,12 @@ def save_page(monkeypatch, risk, text, details=NOTES_ONLY):
     monkeypatch.setattr(agent, "client", fake)
     [save] = clicks(demo, button(demo, "שמור והמשך"))
     values = {**FORM, **REPORTED, "life_stage_text": text}
-    page = Page(demo, dict(zip(save["inputs"], [*(values[f] for f in FORM_FIELDS), False])))
+    form = step_of(demo, save, "save")["inputs"][-len(FORM_FIELDS) - 1:]
+    page = Page(demo, dict(zip(form, [*(values[f] for f in FORM_FIELDS), False], strict=True)))
+    page.card, page.save = by_id(demo, "pc-modal")._id, save
+    if read_first:
+        page.click(blur_step(demo))
     page.click(save)
-    page.card = next(b._id for b in demo.blocks.values() if getattr(b, "elem_id", None) == "pc-risk-note")
     return page, fake, store, uid
 
 
@@ -309,14 +347,19 @@ def test_save_ends_with_a_card_or_with_the_next_tab(monkeypatch, risk, shown, te
     assert (page.visible[page.card], page.tab) == ((True, "intake") if shown else (False, "picture"))
 
 
-def test_details_still_wait_for_approval_after_the_move(monkeypatch):
+def test_details_read_before_the_click_are_saved_by_it(monkeypatch):
+    page, fake, store, uid = save_page(monkeypatch, MATCH, PREGNANT, read_first=True)
+    assert store.load_profile(uid).life_notes == [PREGNANT] and page.tab == "picture"
+    page.click(page.save)
+    assert len(fake.calls) - len(fake.risk_calls()) == 1  # הטקסט נקרא פעם אחת בלבד
+
+
+def test_details_read_after_the_click_wait_for_the_next_one(monkeypatch):
     page, fake, store, uid = save_page(monkeypatch, MATCH, PREGNANT)
     reminder = lambda: [v for v in page.values.values() if isinstance(v, str) and 'id="pc-waiting"' in v]
-    assert page.tab == "picture" and store.load_profile(uid).life_notes == [] and "נשאר לאשר" in reminder()[0]
-    ok = next(d for b in page.demo.blocks.values() if getattr(b, "value", None) == "נכון, הוסף לפרופיל"
-              for d in clicks(page.demo, b) if page.demo.fns[d["id"]].fn.__qualname__.startswith("make_details"))
+    assert page.tab == "picture" and store.load_profile(uid).life_notes == [] and "מחכים בכרטיס" in reminder()[0]
     fake.risk, page.tab = STRONG, "intake"
-    page.click(ok)  # ההערה נבדקת שוב, הפעם עם מה שאושר
+    page.click(page.save)  # ההערה נבדקת שוב, הפעם עם מה שנוסף
     assert store.load_profile(uid).life_notes == [PREGNANT] and not reminder()
     assert len(fake.risk_calls()) == 2 and page.visible[page.card] is True and page.tab == "intake"
 

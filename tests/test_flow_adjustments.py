@@ -70,7 +70,7 @@ def test_full_journey_interview_to_monthly_report(monkeypatch):
     html, pending, fake = suggest(monkeypatch, store, uid)
     assert "מתחתן בעוד שנה" in fake.calls[0]["messages"][1]["content"]
     assert pending.factors == ["self_employed", "near_term_goal"]
-    assert "מה השפיע עליך" in html and "ממתינה לאישור" in html and "עצמאי/ת" in html
+    assert "כלי AI הציע התאמה אישית" in html and "ממתינה לאישור" in html and "וההכנסה יכולה להשתנות" in html and "עצמאי/ת" in html
     assert "45%" in html and "9 חודשים" in html and "חתונה בעוד שנה" in html
     assert store.get_state(uid, APPROVED_KEY) is None  # עדיין לא בתוקף
 
@@ -120,7 +120,8 @@ def test_llm_failure_or_no_factor_falls_back_to_base(monkeypatch, content):
     store, uid = ready_store()
     baseline = monthly(store, uid)
     html, pending, fake = suggest(monkeypatch, store, uid, content)
-    assert pending is None and NO_ADJUSTMENT_TEXT in html and len(fake.calls) == 1
+    assert pending is None and NO_ADJUSTMENT_TEXT in html and "AI" not in html and len(fake.calls) == 1
+    assert "מותאם לך" not in html and "על מה ההצעה מבוססת" in html
     assert appmod.make_proposal_handler(store, uid)() == appmod.proposal_html(
         appmod.build_proposal(appmod.current_profile(store, uid)))
     assert monthly(store, uid)["emergency_amount"] == baseline["emergency_amount"]
@@ -142,7 +143,7 @@ def test_flag_off_behaves_like_today(monkeypatch):
     approve(store, uid, ProposalAdjustments.model_validate_json(ANSWER))  # נשמרה כשהדגל היה דלוק
     monkeypatch.setenv("ADJUSTMENTS_ENABLED", "false")
     html, pending, fake = suggest(monkeypatch, store, uid)
-    assert (html, pending) == ("", None) and fake.calls == []  # בלי קריאה ל-LLM
+    assert NO_ADJUSTMENT_TEXT in html and "AI" not in html and pending is None and fake.calls == []  # בלי קריאה ל-LLM
     result = run_tool("get_proposal", {}, store, uid, store.load_profile(uid))
     assert "adjustment" not in result and result["capital"]["equity_percent"] == 55
     assert monthly(store, uid)["emergency_amount"] == 0

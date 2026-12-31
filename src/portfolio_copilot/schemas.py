@@ -13,6 +13,18 @@ def format_money(x: float) -> str:
     return f"₪{x:,.0f}"
 
 
+def rounded_to_total(values: list[float], total: float, digits: int = 0) -> list[float]:
+    """עיגול לתצוגה בלבד, כך שהמספרים שמוצגים בטבלה מסתכמים בדיוק לסך המעוגל (השאריות הגדולות מעוגלות למעלה)."""
+    unit = 10 ** digits
+    scaled = [v * unit for v in values]
+    whole = [int(v) for v in scaled]
+    missing = round(total * unit) - sum(whole)
+    order = sorted(range(len(values)), key=lambda i: scaled[i] - whole[i], reverse=True)
+    for i in order[:max(0, missing)]:
+        whole[i] += 1
+    return [w / unit for w in whole]
+
+
 LEGACY_NO_SELL_PREFIX = "לא למכור: "  # הגבלות מגרסה קודמת ("לא מוכר"), שכבר אין להן משמעות
 
 # מגבלות life_notes (המידע החופשי מהראיון)

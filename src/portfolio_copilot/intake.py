@@ -11,6 +11,7 @@
 
 המודול לא מייבא openai: ה-client ושם המודל מגיעים מ-agent.py (כמו בקריאת תלוש ובהתאמות).
 """
+import hashlib
 import json
 import re
 from datetime import date
@@ -359,7 +360,7 @@ def extract_details(texts: dict[str, str], profile: InvestorProfile, client, mod
 
 # ---------- הצ'אט שבסוף הטופס (LLM, שיחה מרובת תורות) ----------
 MAX_CHAT_MESSAGES = 10  # הודעות של המשתמש בשיחה אחת
-CHAT_SUMMARY_REPLY = "תודה. זה מה שהבנתי מהשיחה. בדוק את הסיכום ואשר אותו."
+CHAT_SUMMARY_REPLY = "תודה. מה שהבנתי מופיע בכרטיס \"כך הבנתי\". אפשר להסיר ממנו פרטים, ו\"שמור והמשך\" שומר את מה שנשאר."
 CHAT_NOTHING_REPLY = "תודה. אין פרטים חדשים להוסיף."
 
 
@@ -384,7 +385,7 @@ CHAT_PROMPT = f"""אתה מנהל שיחה קצרה בעברית בסוף טופ
 - אם המשתמש אומר שאין לו מה להוסיף או שהוא לא יודע, קבל את זה ואל תלחץ.
 - אם המשתמש מתקן אותך אחרי סיכום, עדכן את כל השדות לפי התיקון.
 - אל תיתן המלצות, אחוזים או סכומים להשקעה, ואל תחשב. שאלות על ההצעה: הפנה למסך "שאל את הסוכן".
-- אל תגיד ששמרת, רשמת או עדכנת משהו. השמירה היא רק אחרי שהמשתמש מאשר את הסיכום.
+- אל תגיד ששמרת, רשמת או עדכנת משהו. השמירה היא רק כשהמשתמש לוחץ "שמור והמשך".
 
 התשובה היא JSON:
 - reply: מה להציג למשתמש, עד שני משפטים קצרים.
@@ -412,7 +413,7 @@ CHAT_FORMAT = {"type": "json_schema", "json_schema": {"name": "intake_chat", "sc
 
 # "המידע נשמר בהצלחה" נכתב בסט ההערכה לפני שהמשתמש אישר. משפט כזה נמחק מהתשובה
 SAVE_CLAIM = re.compile(r"רשמתי|שמרתי|עדכנתי|נשמר|נרשם|נרשמ|עודכן|עודכנ")
-CHAT_CONTINUE_REPLY = "הבנתי. אפשר להמשיך, או ללחוץ \"סיימתי, סכם\"."
+CHAT_CONTINUE_REPLY = "הבנתי. אפשר להמשיך, או ללחוץ \"שמור והמשך\"."
 
 
 # "האם יש אירועים נוספים?": בסט ההערכה המודל המשיך לשאול כך אחרי מגבלה ברורה, גם אחרי שיפור ההוראות.
@@ -536,10 +537,10 @@ def merged_status(profile: InvestorProfile, details: IntakeDetails) -> list[str]
 
 
 def details_warnings(profile: InvestorProfile, details: IntakeDetails) -> list[str]:
-    """מה כדאי למשתמש לבדוק לפני האישור. מחושב בקוד. הטופס לא משתנה לבד."""
+    """מה כדאי למשתמש לבדוק לפני השמירה. מחושב בקוד. הטופס לא משתנה לבד."""
     warnings = []
     if NOT_WORKING in (profile.employment_status or []) and NOT_WORKING not in merged_status(profile, details):
-        warnings.append(f"בטופס סימנת \"{NOT_WORKING}\", אבל בטקסט תיארת עבודה. באישור, הסימון הזה יוסר.")
+        warnings.append(f"בטופס סימנת \"{NOT_WORKING}\", אבל בטקסט תיארת עבודה. בשמירה, הסימון הזה יוסר.")
     horizon = profile.investment_horizon_years
     sooner = [g for g in details.goals if g.years is not None and horizon is not None and g.years < horizon]
     if sooner:
@@ -559,9 +560,57 @@ def details_warnings(profile: InvestorProfile, details: IntakeDetails) -> list[s
     return warnings
 
 
-# ---------- 4. אישור ----------
+# ---------- 4. הכרטיס "כך הבנתי" והאישור ----------
+LIST_DETAILS = ("goals", "employment_status", "income_sources", "no_buy", "life_notes")
+TEXTS_DONE_KEY = "intake_texts_done"  # טבלת state: הטקסטים שכבר נקראו, הוצגו ונשמרו. לא נקראים שוב
+
+
+def _identity(value) -> str:
+    """מה מזהה פרט גם אם המודל החזיר אותו שוב בתור הבא."""
+    return " ".join(str(v) for v in (getattr(value, "kind", ""), getattr(value, "description", value)) if v)
+
+
+def only_new(profile: InvestorProfile, ticked: list[str] | None, details: IntakeDetails | None,
+             removed: list[str] = ()) -> IntakeDetails | None:
+    """מה שיש להציג: בלי מה שכבר בפרופיל או מסומן בטופס, ובלי מה שהמשתמש הסיר. None = אין מה להציג."""
+    if details is None:
+        return None
+    known = {"employment_status": ticked or [], "life_notes": profile.life_notes, "no_buy": profile.no_buy_symbols,
+             "goals": profile.goals, "income_sources": profile.income_sources}
+    updates = {f: [v for v in getattr(details, f) if v not in known[f] and f"{f}:{_identity(v)}" not in removed]
+               for f in LIST_DETAILS}
+    stage = details.life_stage
+    updates["life_stage"] = None if stage == profile.life_stage or f"life_stage:{stage}" in removed else stage
+    left = details.model_copy(update=updates)
+    return None if left.is_empty() and not left.question else left
+
+
+def detail_values(details: IntakeDetails) -> list[tuple[str, int, object]]:
+    """כל פרט בכרטיס: (שדה, מיקום, ערך). אותו (שדה, מיקום) מזהה אותו בהסרה."""
+    stage = [("life_stage", 0, details.life_stage)] if details.life_stage else []
+    return stage + [(f, i, v) for f in LIST_DETAILS for i, v in enumerate(getattr(details, f))]
+
+
+def remove_detail(details: IntakeDetails, field: str, index: int) -> tuple[IntakeDetails | None, str | None]:
+    """המשתמש הסיר פרט מהכרטיס: (מה שנשאר או None, סימון של מה שהוסר). פרט שלא קיים: בלי שינוי."""
+    value = next((v for f, i, v in detail_values(details) if (f, i) == (field, index)), None)
+    if value is None:
+        return details, None
+    rest = None if field == "life_stage" else [v for i, v in enumerate(getattr(details, field)) if i != index]
+    left = details.model_copy(update={field: rest})
+    return (None if left.is_empty() and not left.question else left), f"{field}:{_identity(value)}"
+
+
+def details_token(*details: IntakeDetails | None) -> str:
+    """מזהה של תוכן הכרטיס. השמירה מאשרת רק כרטיס שהמזהה שלו הוא זה שהוצג למשתמש ברגע הלחיצה."""
+    if not any(details):
+        return ""
+    data = "|".join(d.model_dump_json() if d else "" for d in details)
+    return hashlib.sha256(data.encode()).hexdigest()[:16]
+
+
 def apply_details(profile: InvestorProfile, details: IntakeDetails) -> InvestorProfile:
-    """אחרי אישור המשתמש: מוסיף לפרופיל את שלב החיים, היעדים, המצבים, מקורות ההכנסה, ההערות והמגבלות. סכומי הטופס לא משתנים."""
+    """המשתמש שמר עם הפרטים האלה בכרטיס: מוסיף לפרופיל את שלב החיים, היעדים, המצבים, מקורות ההכנסה, ההערות והמגבלות. סכומי הטופס לא משתנים."""
     statuses = merged_status(profile, details)
     updates = {"life_stage": details.life_stage or profile.life_stage, "goals": details.goals or profile.goals,
                "income_sources": details.income_sources or profile.income_sources}

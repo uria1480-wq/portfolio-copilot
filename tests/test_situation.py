@@ -107,7 +107,7 @@ def test_situation_html_renders_dash_sources_and_escapes():
     html = situation_html(build_situation(InvestorProfile(investment_goal=evil, unknown_fields=["liquid_savings"])),
                           prefix="✅ נשמר")
     assert evil not in html and "&lt;script&gt;" in html
-    assert "—" in html and "ראיון" in html and "pc-banner-ok" in html
+    assert "—" not in html and "לא ידוע" in html and "עוד לא מולא" in html and "ראיון" in html and "pc-banner-ok" in html
     assert "מה עוד חסר" in html and "עדיין אין נכסים ידועים" in html
 
 

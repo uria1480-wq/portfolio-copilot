@@ -216,7 +216,7 @@ def test_split_modules_depend_one_way():
 def test_full_profile_shows_three_sections_with_table_and_reasons():
     from portfolio_copilot.ui import proposal_html
     html = proposal_html(build_proposal(person(), TODAY))
-    for title in ("1. ביטחון: קרן חירום וחובות", "2. ההון הקיים", "3. פנסיה והשתלמות", "על מה ההצעה מבוססת"):
+    for title in ("1. ביטחון", "2. ההון הקיים", "3. פנסיה והשתלמות", "ההפקדה של כל חודש", "בסיס"):
         assert title in html
     assert "מדד מניות עולמי" in html and "27.5%" in html and "₪5,500" in html and "100% מנייתי" in html
     assert "מה חסר" not in html and "לא חושב" not in html
@@ -512,3 +512,44 @@ def test_get_proposal_tool_returns_totals_and_prompt_says_to_use_them():
     spec = next(t for t in tool_specs() if t["function"]["name"] == "get_proposal")
     assert "capital.totals" in spec["function"]["description"] and "capital.totals" in agent.SYSTEM_PROMPT
 
+
+# ---------- התצוגה: מספרים מסודרים, בלי שדות ריקים ----------
+def table_amounts(html):
+    """(הסכומים בשורות, הסכום בשורת הסיכום) של טבלת ההפקדה."""
+    import re
+    table = html[html.index('<table class="pc-table pc-deposit">'):]
+    body, foot = table[:table.index("</tbody>")], table[table.index("<tfoot>"):table.index("</tfoot>")]
+    numbers = lambda part: [int(n.replace(",", "")) for n in re.findall(r"₪([\d,]+)", part)]
+    return numbers(body), numbers(foot)
+
+
+@pytest.mark.parametrize("deposit", [1, 333, 1000, 4999, 5000, 12345])
+def test_deposit_table_adds_up_to_the_deposit(deposit):
+    from portfolio_copilot.ui import proposal_html
+    html = proposal_html(build_proposal(person(monthly_deposit=deposit), TODAY))
+    rows, [total] = table_amounts(html)
+    assert sum(rows) == total == deposit
+
+
+def test_monthly_report_uses_the_same_table():
+    from portfolio_copilot.ui import UNALLOCATED_WHY, deposit_table_html
+    html = deposit_table_html([("קרן חירום", "כספית", 1000.4, "א"), ("ריק", "", 0, "ב"), ("<b>", "", 999.6, UNALLOCATED_WHY)], 2000)
+    assert table_amounts(html) == ([1000, 1000], [2000]) and "ריק" not in html and "&lt;b&gt;" in html
+    assert html.count('dir="ltr"') == 6  # אחוז וסכום בתאים נפרדים, בשתי השורות ובסיכום
+
+
+def test_irrelevant_fields_are_worded_or_left_out():
+    from portfolio_copilot.ui import proposal_html
+    full = proposal_html(build_proposal(person(liquid_savings=10**6), TODAY))
+    assert "הקרן מלאה" in full and "חסרים" not in full and "הקרן תתמלא" not in full
+    part = proposal_html(build_proposal(person(liquid_savings=1000), TODAY))
+    assert "חסרים" in part and "קודם בונים כרית ביטחון" in part and "הולכות קודם אליה" in part
+    for html in (full, part):
+        assert "—" not in html and ">₪0<" not in html and ".0 " not in html
+        assert '<svg class="pc-donut"' in html and "http" not in html
+
+
+def test_rounding_keeps_the_total():
+    from portfolio_copilot.schemas import rounded_to_total
+    assert rounded_to_total([33.4, 33.4, 33.2], 100) == [34, 33, 33] and rounded_to_total([], 0) == []
+    assert rounded_to_total([100 / 3] * 3, 100, 2) == [33.34, 33.33, 33.33]

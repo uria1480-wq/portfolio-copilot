@@ -2,13 +2,14 @@
 import html
 import inspect
 
-from portfolio_copilot.adjustments import FACTOR_LABELS, AdjustmentView
-from portfolio_copilot.intake import IntakeDetails
+from portfolio_copilot.adjustments import AdjustmentView
+from portfolio_copilot.intake import IntakeDetails, detail_values, details_token
 from portfolio_copilot.monthly import MonthlyReport, history_row, is_planned
 from portfolio_copilot.proposal import Proposal, SafetySection
-from portfolio_copilot.restrictions import restriction_text
-from portfolio_copilot.risk_fit import RiskFit
-from portfolio_copilot.schemas import Goal, IncomeSource, InvestorProfile, format_money
+from portfolio_copilot.restrictions import (ASSET_CLASSES, CORP_BONDS, GOV_BONDS, MONEY_MARKET, US_EQUITY, WORLD_EQUITY,
+                                            restriction_text)
+from portfolio_copilot.risk_fit import SaveNotes
+from portfolio_copilot.schemas import Goal, IncomeSource, InvestorProfile, format_money, rounded_to_total
 from portfolio_copilot.situation import ASSET_KEYS
 
 
@@ -35,11 +36,13 @@ CSS = """
   --pc-primary:#00604f; --pc-primary-soft:#e6f5c8; --pc-track:#e8edea; --pc-bar:#00463c; --pc-bar-2:#5fa777;
   --pc-ok:#00604f; --pc-ok-soft:#e6f5c8; --pc-warn:#8a4b00; --pc-warn-soft:#fdf1d8;
   --pc-err:#b3261e; --pc-err-soft:#fde8e8;
+  --pc-c1:#007a55; --pc-c2:#d98a1f; --pc-c3:#2f73b0; --pc-c4:#7a9f2f; --pc-c5:#a0609a;
 }
 .dark {
   --pc-bg:#0e1714; --pc-card:#17231f; --pc-ink:#ecf3ef; --pc-muted:#a5b7b0; --pc-line:#2a3a34; --pc-edge:#40544c;
   --pc-primary:#a9d9c5; --pc-primary-soft:#1f3a31; --pc-track:#2a3a34; --pc-bar:#5fa777; --pc-bar-2:#a9cf8f;
   --pc-ok:#b9e0a0; --pc-ok-soft:#1f3a31; --pc-warn:#f2c879; --pc-warn-soft:#3a2d10; --pc-err:#ffb4ab; --pc-err-soft:#3d1a1a;
+  --pc-c1:#2fa088; --pc-c2:#c9822a; --pc-c3:#4f8fd0; --pc-c4:#7d9f35; --pc-c5:#b573ae;
 }
 body, gradio-app { background: var(--pc-bg) !important; overflow-x: clip; }
 .gradio-container {
@@ -96,7 +99,7 @@ footer { display: none !important; }
 .pc-suggest { border-radius: 22px !important; font-size: 14.5px !important; }
 .gradio-container button.pc-next { width: 100%; margin-top: 12px; }
 .gradio-container .pc-panel .row.pc-top-row { align-items: start; }
-#pc-proposal, #pc-report, #pc-risk-note, #pc-risk-level, #pc-waiting { scroll-margin-top: 16px; }
+#pc-proposal, #pc-report, #pc-risk-level, #pc-deposit, #pc-waiting, #pc-form-errors { scroll-margin-top: 16px; }
 .pc-line { justify-content: space-between; align-items: center; }
 .pc-line > :last-child { flex: 0 0 180px !important; min-width: 0 !important; }
 @media (min-width: 900px) { .pc-side { position: sticky; top: 16px; } }
@@ -169,6 +172,68 @@ footer { display: none !important; }
 .gradio-container .pc-table :is(th, td) { text-align: right; padding: 11px 8px; border-bottom: 1px solid var(--pc-line); color: var(--pc-ink); white-space: nowrap; }
 .gradio-container .pc-table th { font-size: 14px; font-weight: 400; color: var(--pc-muted); }
 .gradio-container .pc-table tr:last-child td { border-bottom: 0; }
+
+/* ההצעה */
+.pc-num { direction: ltr; unicode-bidi: isolate; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pc-lead { margin: 0; font-size: 18px; line-height: 1.7; max-width: 62ch; color: var(--pc-ink); }
+.pc-three { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 18px; margin: 18px 0; }
+.pc-three > .pc-card, .pc-prop > .pc-card { margin-top: 0; }
+.pc-prop .pc-card { padding: 26px 28px !important; }
+.pc-prop h4.pc-step { margin: 0 0 14px; font-size: 18px; }
+.pc-key { font-size: 26px; font-weight: 800; line-height: 1.3; margin-bottom: 8px; color: var(--pc-ink); }
+.pc-prop .pc-empty { margin-top: 8px; }
+.pc-prop .pc-ends, .pc-prop .pc-ends span { color: var(--pc-ink) !important; margin-top: 6px; font-weight: 500; }
+.pc-donut { display: block; width: 168px; height: 168px; margin: 4px auto 16px; }
+.pc-donut circle { fill: none; stroke-width: 5; }
+.pc-donut text { text-anchor: middle; fill: var(--pc-ink); direction: rtl; }
+.pc-c1 { --c: var(--pc-c1); } .pc-c2 { --c: var(--pc-c2); } .pc-c3 { --c: var(--pc-c3); } .pc-c4 { --c: var(--pc-c4); } .pc-c5 { --c: var(--pc-c5); } .pc-c0 { --c: var(--pc-edge); }
+.pc-donut circle[class] { stroke: var(--c); }
+.pc-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: var(--c); margin-inline-end: 8px; flex: none; }
+.pc-legend { display: grid; grid-template-columns: 1fr auto auto; gap: 0 16px; }
+.pc-legend > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--pc-line); }
+.pc-legend > div:last-child { border-bottom: 0; }
+.pc-legend .pc-num { text-align: left; }
+.pc-legend b.pc-num { font-weight: 700; }
+.pc-stackbar { display: flex; gap: 2px; height: 16px; margin: 4px 0 14px; }
+.pc-stackbar i { background: var(--c); min-width: 3px; }
+.pc-stackbar i:first-child { border-radius: 0 4px 4px 0; } .pc-stackbar i:last-child { border-radius: 4px 0 0 4px; }
+.gradio-container .pc-deposit :is(th, td) { padding: 13px 12px; }
+.gradio-container .pc-deposit :is(th, td):is(:nth-child(2), :nth-child(3)) { text-align: left; }
+.gradio-container .pc-deposit td:last-child { white-space: normal; color: var(--pc-muted); }
+.gradio-container .pc-deposit tfoot td { font-weight: 700; border-top: 2px solid var(--pc-edge); border-bottom: 0; }
+.pc-compare .pc-num { font-weight: inherit; }
+/* לפי רוחב הכרטיס ולא המסך: בדוח החודשי הטבלה בעמודה צרה גם במחשב */
+.pc-deposit-box { container-type: inline-size; }
+@container (max-width: 600px) {
+  .gradio-container .pc-deposit, .gradio-container .pc-deposit :is(tbody, tfoot) { display: block; }
+  .gradio-container .pc-deposit thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .gradio-container .pc-deposit tr { display: grid; grid-template-columns: 1fr 62px 76px; gap: 2px 8px; padding: 12px 0; border-bottom: 1px solid var(--pc-line); }
+  .gradio-container .pc-deposit tfoot tr { border-top: 2px solid var(--pc-edge); border-bottom: 0; }
+  .gradio-container .pc-deposit td { padding: 0; border: 0 !important; white-space: normal; }
+  .gradio-container .pc-deposit td:last-child { grid-column: 1 / -1; font-size: 14px; }
+  .gradio-container .pc-deposit tfoot td:last-child { display: none; }
+}
+@media (max-width: 640px) {
+  .gradio-container .pc-compare :is(th, td) { white-space: normal; padding: 10px 4px; font-size: 14px; }
+}
+
+/* הכרטיס "כך הבנתי" */
+.pc-understood ul { list-style: none; padding: 0; }
+.pc-understood li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--pc-line); }
+.pc-understood li:last-child { border-bottom: 0; }
+.pc-x { flex: none; width: 36px; height: 36px; border: 1px solid var(--pc-edge); border-radius: 50%; background: none; color: var(--pc-ink); font-size: 18px; line-height: 1; cursor: pointer; }
+.pc-x:hover { background: var(--pc-err-soft); color: var(--pc-err); }
+.pc-x:focus-visible, #pc-modal button:focus-visible { outline: 3px solid var(--pc-short); outline-offset: 2px; }
+
+/* החלון שאחרי "שמור והמשך" */
+#pc-modal { position: fixed !important; inset: 0; z-index: 1000; margin: 0; padding: 16px; background: rgba(6, 20, 16, .62); align-items: center; justify-content: center; }
+#pc-modal:not(.hide) { display: flex !important; }
+html:has(#pc-modal:not(.hide)) { overflow: hidden; }
+#pc-modal > .pc-modal-card { direction: rtl; flex: 0 1 auto !important; height: auto !important; width: min(480px, 100%) !important; min-width: 0 !important; max-height: calc(100dvh - 32px); overflow-y: auto; background: var(--pc-card); border-radius: 18px; padding: 24px; box-shadow: 0 20px 60px rgba(0, 0, 0, .35); }
+.pc-modal-text h3 { margin: 0 0 12px; font-size: 22px; color: var(--pc-ink); }
+.pc-modal-text p { margin: 0 0 10px; font-size: 16.5px; line-height: 1.65; color: var(--pc-ink); }
+.pc-modal-text { direction: rtl; text-align: right; }
+.gradio-container #pc-save[disabled] { opacity: .75; cursor: progress; }
 """
 
 
@@ -394,7 +459,8 @@ def intake_progress_html(profile: InvestorProfile, unsaved: bool = False) -> str
 def form_errors_html(errors: dict[str, str]) -> str:
     """מה לתקן בטופס, לפי שם השדה. הטופס לא נשמר עד שהכול תקין."""
     items = [f"{PROFILE_FIELD_LABELS.get(field, field)}: {reason}" for field, reason in errors.items()]
-    return banner_html("❌ הטופס עוד לא נשמר. מה צריך לתקן:") + _card("לתיקון", _bullets(items))
+    return (f'<div id="pc-form-errors">{banner_html("❌ הטופס עוד לא נשמר. מה צריך לתקן:")}'
+            f'{_card("לתיקון", _bullets(items))}</div>')
 
 
 def income_source_text(source: IncomeSource) -> str:
@@ -410,20 +476,30 @@ def goal_text(goal: Goal) -> str:
     return goal.description + (f", בעוד {goal.years:g} שנים" if goal.years is not None else "")
 
 
-def details_html(details: IntakeDetails, warnings: list[str]) -> str:
-    """"כך הבנתי": מה חולץ מהטקסט החופשי, לפני שהמשתמש מאשר."""
-    blocks = [(title, items) for title, items in (
-        ("שלב בחיים", [details.life_stage] if details.life_stage else []),
-        ("יעדים", [goal_text(g) for g in details.goals]),
-        ("מצב תעסוקתי", [" + ".join(details.employment_status)] if details.employment_status else []),
-        ("מקורות הכנסה", [income_source_text(s) for s in details.income_sources]),
-        ("מגבלות", [restriction_text(item) for item in details.no_buy]),
-        ("מה עוד משפיע", details.life_notes),
-        ("כדאי לבדוק", warnings),
-        ("שאלה אליך", [details.question] if details.question else [])) if items]
-    if not blocks:
+DETAIL_TITLES = {"life_stage": "שלב בחיים", "goals": "יעדים", "employment_status": "מצב תעסוקתי",
+                 "income_sources": "מקורות הכנסה", "no_buy": "מגבלות", "life_notes": "מה עוד משפיע"}
+DETAIL_TEXT = {"goals": goal_text, "income_sources": income_source_text, "no_buy": restriction_text}
+
+
+def details_html(text: IntakeDetails | None, chat: IntakeDetails | None, warnings: list[str]) -> str:
+    """"כך הבנתי": מה חולץ מהתיבות (text) ומהצ'אט (chat), עם כפתור הסרה לכל פרט. "שמור והמשך" שומר את מה שנשאר.
+    data-shown: מזהה התוכן, כדי שיישמר רק מה שהוצג. הפרטים נכתבו על ידי המודל, ולכן הם עוברים escape."""
+    groups: dict[str, list[str]] = {}
+    for source, details in (("text", text), ("chat", chat)):
+        for field, index, value in detail_values(details) if details else []:
+            shown = esc(DETAIL_TEXT.get(field, str)(value))
+            groups.setdefault(field, []).append(
+                f'<li><span>{shown}</span><button type="button" class="pc-x" data-remove="{source}.{field}.{index}" '
+                f'aria-label="הסר: {shown}" title="הסר">×</button></li>')
+    questions = [d.question for d in (text, chat) if d and d.question]
+    if not groups and not questions:
         return ""
-    return _card("כך הבנתי ממה שכתבת", "".join(f"<h4>{esc(title)}</h4>" + _bullets(items) for title, items in blocks))
+    body = "".join(f"<h4>{esc(title)}</h4><ul>{''.join(groups[f])}</ul>" for f, title in DETAIL_TITLES.items() if f in groups)
+    extra = "".join(f"<h4>{title}</h4>" + "".join(f"<p>{esc(i)}</p>" for i in items)
+                    for title, items in (("כדאי לבדוק", warnings), ("שאלה אליך", questions)) if items)
+    note = ('<div class="pc-empty">לחיצה על "שמור והמשך" תוסיף את זה לפרופיל. מה שלא נכון, אפשר להסיר ב-×.</div>' if groups else "")
+    return (f'<div class="pc-card pc-understood" data-shown="{details_token(text, chat)}"><div class="pc-card-head">'
+            f"<h3>כך הבנתי ממה שכתבת</h3></div>{note}{body}{extra}</div>")
 
 
 def cushion_html(safety: SafetySection | None) -> str:
@@ -440,10 +516,15 @@ def cushion_html(safety: SafetySection | None) -> str:
 def _situation_row(row: dict, total: float | None) -> str:
     """שורה בתמונת המצב. לנכס עם ערך יש גם פס: החלק שלו מתוך כל הנכסים (total ריק = לא נכס)."""
     detail = row.get("detail") or ""
-    if total and row["value"] is not None:
+    if row["value"] is None:
+        empty = "לא ידוע" if row["status"] == "unknown" else "עוד לא מולא"
+        return _row(row["label"], _value(empty, muted=True)) + (f'<div class="pc-empty">{esc(detail)}</div>' if detail else "")
+    if row["kind"] == "money" and not row["value"]:
+        return _row(row["label"], _value("אין", muted=True)) + (f'<div class="pc-empty">{esc(detail)}</div>' if detail else "")
+    if total:
         share = 100 * row["value"] / total
         return _bar(row["label"], row["display"], share, f"{share:.0f}%", detail)
-    return (_row(row["label"], _value(row["display"], muted=row["value"] is None))
+    return (_row(row["label"], _value(row["display"]))
             + (f'<div class="pc-empty">{esc(detail)}</div>' if detail else ""))
 
 
@@ -481,148 +562,289 @@ def waiting_html(message: str) -> str:
     return f'<div id="pc-waiting"><div class="pc-banner pc-banner-warn">{esc(message)}</div></div>' if message else ""
 
 
-def risk_fit_html(fit: RiskFit) -> str:
-    """כרטיס "נקודה למחשבה". ההודעה נכתבה על ידי המודל, ולכן היא עוברת escape. השורה שמתחתיה קבועה בקוד."""
-    return _card("נקודה למחשבה", f'<p>{esc(fit.message)}</p>'
-                 '<div class="pc-empty">זו הערה בלבד ולא ייעוץ. ההחלטה שלך, ושום דבר לא השתנה בפרופיל.</div>')
+def save_notes_html(notes: SaveNotes) -> str:
+    """תוכן החלון שאחרי "שמור והמשך". ההודעה על הסיכון נכתבה על ידי המודל, ולכן היא עוברת escape.
+    data-back: לאן חוזרים ב"אני רוצה לשנות"."""
+    messages = [notes.risk.message if notes.risk else None,
+                f"כמה להשקיע כל חודש: {notes.deposit}" if notes.deposit else None]
+    back = "pc-risk-level" if notes.risk else "pc-deposit"
+    return (f'<div class="pc-modal-text" data-back="{back}"><h3 id="pc-modal-title">נקודה למחשבה</h3>'
+            + "".join(f"<p>{esc(m)}</p>" for m in messages if m)
+            + '<div class="pc-empty">הטופס נשמר כמו שמילאת. זו הערה בלבד ולא ייעוץ, וההחלטה שלך.</div></div>')
 
 
 NOT_COMPUTED = '<div class="pc-empty">לא חושב: חסרים נתונים (ראה "מה חסר").</div>'
 
+# הסבר של שורה אחת לכל סוג נכס, בלי הבטחת תשואה
+ASSET_WHY = {
+    US_EQUITY: "הרבה חברות אמריקאיות יחד. עולה ויורד, ומתאים לטווח ארוך",
+    WORLD_EQUITY: "חברות ממדינות רבות, כדי לא להיות תלויים בשוק אחד",
+    GOV_BONDS: "הלוואה למדינה. בדרך כלל תנודות קטנות יותר ממניות",
+    CORP_BONDS: "הלוואה לחברות. בדרך כלל רגוע ממניות, ומסוכן יותר מאג\"ח ממשלתי",
+    MONEY_MARKET: "החלק היציב והזמין, למקרה שצריך כסף בקרוב",
+}
+EMERGENCY_WHY = "קודם ממלאים את קרן החירום, ורק אחר כך משקיעים"
+UNALLOCATED_WHY = "חסרים פרטים בטופס כדי לחלק את הסכום הזה"
+BASE_CHIP = '<span class="pc-chip pc-chip-idle">בסיס</span>'
+ADJUSTED_CHIP = '<span class="pc-chip pc-chip-ok">מותאם לך</span>'
 
-def proposal_html(p: Proposal) -> str:
-    """מציג את ההצעה בשלושה חלקים. כל המספרים והמשפטים כבר חושבו ב-proposal.py."""
-    # 1. ביטחון
-    s = p.safety
+
+def _num(text) -> str:
+    """מספר, סכום או אחוז: תמיד משמאל לימין, כדי שה-₪ לא יידבק לטקסט שלידו."""
+    return f'<bdi class="pc-num" dir="ltr">{esc(text)}</bdi>'
+
+
+def _months(n: int) -> str:
+    return {0: "פחות מחודש", 1: "חודש אחד", 2: "חודשיים"}.get(n, f"{n} חודשים")
+
+
+def _color(asset_class: str) -> str:
+    """הצבע שייך לסוג הנכס, ולכן הוא זהה בכל הגרפים."""
+    return f"pc-c{ASSET_CLASSES.index(asset_class) + 1}" if asset_class in ASSET_CLASSES else "pc-c0"
+
+
+def donut_html(lines: list[tuple[str, float]], center: str, caption: str) -> str:
+    """טבעת SVG של חלוקה באחוזים. lines: (סוג נכס, אחוז). המספרים כתובים גם במקרא שלידה, ולא רק בצבע."""
+    shown = [(name, pct) for name, pct in lines if pct]
+    gap = 0.8 if len(shown) > 1 else 0
+    arcs, start = "", 25.0  # 25: מתחילים מלמעלה
+    for name, pct in shown:
+        arcs += (f'<circle class="{_color(name)}" cx="21" cy="21" r="15.9155" stroke-dasharray="{max(pct - gap, 0.4):.2f} '
+                 f'{100 - max(pct - gap, 0.4):.2f}" stroke-dashoffset="{start:.2f}"><title>{esc(name)}: {pct:g}%</title></circle>')
+        start -= pct
+    label = esc(", ".join(f"{name} {pct:g}%" for name, pct in shown))
+    return (f'<svg class="pc-donut" viewBox="0 0 42 42" role="img" aria-label="{esc(caption)}: {label}">{arcs}'
+            f'<text x="21" y="21.5" font-size="7" font-weight="800">{esc(center)}</text>'
+            f'<text x="21" y="26" font-size="3.2">{esc(caption)}</text></svg>')
+
+
+def deposit_table_html(rows: list[tuple[str, str, float, str]], total: float) -> str:
+    """הטבלה של ההפקדה החודשית, בהצעה ובדוח החודשי. rows: (רכיב, סוג הנכס לצבע, סכום, למה). מעליה פס מוערם.
+    העיגול לתצוגה שומר על הסכום: השורות מסתכמות בדיוק לסך שבתחתית."""
+    rows = [r for r in rows if r[2]]
+    amounts = rounded_to_total([r[2] for r in rows], total)
+    shares = rounded_to_total([100 * r[2] / total for r in rows], 100, 2)
+    bar = "".join(f'<i class="{_color(asset)}" style="flex:{share:g}" title="{esc(name)}: {share:g}%"></i>'
+                  for (name, asset, _, _), share in zip(rows, shares))
+    body = "".join(
+        f'<tr><td><span class="pc-swatch {_color(asset)}"></span>{esc(name)}</td><td>{_num(f"{share:g}%")}</td>'
+        f"<td>{_num(format_money(amount))}</td><td>{esc(why)}</td></tr>"
+        for (name, asset, _, why), share, amount in zip(rows, shares, amounts))
+    return (f'<div class="pc-deposit-box"><div class="pc-stackbar" aria-hidden="true">{bar}</div><table class="pc-table pc-deposit">'
+            "<thead><tr><th>רכיב</th><th>אחוז</th><th>סכום לחודש</th><th>למה</th></tr></thead>"
+            f'<tbody>{body}</tbody><tfoot><tr><td>סך הכול</td><td>{_num("100%")}</td><td>{_num(format_money(total))}</td><td></td></tr>'
+            "</tfoot></table></div>")
+
+
+def _proposal_deposit(p: Proposal) -> str:
+    """החלוקה של ההפקדה החודשית לפי ההצעה. ריק כשאין הפקדה או תמהיל."""
+    if p.capital is None or not p.capital.monthly_deposit:
+        return ""
+    return deposit_table_html([(line.asset_class, line.asset_class, line.monthly_amount or 0, ASSET_WHY[line.asset_class])
+                               for line in p.capital.allocation], p.capital.monthly_deposit)
+
+
+def _opening(p: Proposal) -> str:
+    """משפט הפתיחה, בעברית פשוטה. רק מה שכבר חושב ב-proposal.py."""
+    s, c = p.safety, p.capital
+    if s is not None and s.reduce_debt_first:
+        return "ההחזר החודשי על החובות שלך גבוה ביחס להכנסה, ולכן כדאי קודם להקטין אותו, ורק אחר כך להשקיע."
+    if s is not None and s.shortfall:
+        pace = f" בקצב ההפקדה שלך זה ייקח בערך {_months(s.months_to_fill)}." if s.months_to_fill else ""
+        return (f"קודם בונים כרית ביטחון: חסרים בה {format_money(s.shortfall)}.{pace} "
+                "רק אחרי שהיא מלאה, מתחילים להשקיע את הכסף של כל חודש.")
+    if c is None:
+        return "עוד אי אפשר להשלים את ההצעה, כי חסרים כמה פרטים."
+    mix = ("הכול הולך לאפיקים רגועים, בלי מניות." if not c.equity_percent else
+           "הכול הולך למניות, שעולות ויורדות לאורך הדרך." if c.equity_percent == 100 else
+           f"{c.equity_percent:g}% הולכים למניות, שעולות ויורדות לאורך הדרך, והשאר לאפיקים רגועים יותר.")
+    full = "כרית הביטחון שלך מלאה, ולכן אפשר להשקיע. " if s is not None and s.shortfall == 0 else ""
+    return full + mix
+
+
+def _safety_card(s: SafetySection | None) -> str:
     if s is None:
-        safety = NOT_COMPUTED
-    else:
-        fields = []
-        if s.emergency_target_months is not None:
-            fields += [_row("יעד קרן חירום", _value(f"{s.emergency_target_months} חודשים · {_amount(s.emergency_target_amount)}")),
-                       _row("מכוסה היום", _value(f"{s.current_months} חודשים" if s.current_months is not None else "—")),
-                       _row("חסר", _value(_amount(s.shortfall))),
-                       _row("זמן למילוי", _value(f"כ-{s.months_to_fill} חודשים" if s.months_to_fill else "—"))]
-        if s.debt_ratio is not None:
-            fields.append(_row("החזר חובות מהנטו", _value(f"{s.debt_ratio:.0%}")))
-        safety = "".join(fields)
-        safety += (_bullets(s.steps) if s.steps else '<div class="pc-empty">אין צעד ביטחון דחוף.</div>')
+        return NOT_COMPUTED
+    out = ""
+    if s.emergency_target_months is not None and s.emergency_target_amount:
+        covered = s.emergency_target_amount - (s.shortfall or 0)
+        out = (f'<div class="pc-key">{"חסרים " + _num(format_money(s.shortfall)) if s.shortfall else "הקרן מלאה"}</div>'
+               + _track(100 * covered / s.emergency_target_amount)
+               + f'<div class="pc-ends"><span>יש {_num(format_money(covered))} מתוך {_num(format_money(s.emergency_target_amount))}</span></div>'
+               + _row("היעד", _value(f"{_months(s.emergency_target_months)} של הוצאות")))
+        if s.current_months is not None:
+            out += _row("הכסף הנזיל היום מכסה", _value(_months(int(s.current_months))))
+        if s.months_to_fill:
+            out += _row("הקרן תתמלא בעוד", _value(f"כ-{s.months_to_fill} חודשים" if s.months_to_fill > 2 else _months(s.months_to_fill)))
+    if s.debt_ratio:
+        out += _row("החזרי הלוואות מתוך הנטו", _value(f"{s.debt_ratio:.0%}"))
+    return out + (f"<h4>מה עושים קודם</h4>{_bullets(s.steps)}" if s.steps else "")
 
-    # 2. ההון הקיים
+
+def _capital_card(p: Proposal) -> str:
     c = p.capital
     if c is None:
-        capital = NOT_COMPUTED
+        return NOT_COMPUTED
+    if c.liquid_surplus:
+        head = f'<div class="pc-key">{_num(format_money(c.liquid_surplus))} להשקעה</div><div class="pc-empty">מה שנשאר מהכסף הנזיל מעבר לקרן החירום.</div>'
+    elif c.liquid_surplus == 0:
+        head = '<div class="pc-key">עוד אין עודף להשקעה</div><div class="pc-empty">כל הכסף הנזיל שייך כרגע לקרן החירום. זו החלוקה להמשך.</div>'
     else:
-        widest = max((line.percent for line in c.allocation), default=0) or 1
-        capital = (_row("מניות בתמהיל", _value(f"{c.equity_percent:g}%"))
-                   + _row("עודף נזיל להשקעה", _value(_amount(c.liquid_surplus)))
-                   + _row("הפקדה חודשית", _value(_amount(c.monthly_deposit)))
-                   + "<h4>כך מתחלקת ההפקדה החודשית</h4>"
-                   + "".join(_bar(line.asset_class, _amount(line.monthly_amount), 100 * line.percent / widest,
-                                  f"{line.percent:g}%",
-                                  f"מהעודף הנזיל: {_amount(line.existing_amount)}" if line.existing_amount else "")
-                             for line in c.allocation))
+        head = '<div class="pc-empty">זו החלוקה המוצעת. כדי לחשב סכומים חסרים נתונים.</div>'
+    lines = [line for line in c.allocation if line.percent]
+    amounts = (rounded_to_total([line.existing_amount or 0 for line in lines], c.liquid_surplus) if c.liquid_surplus
+               else [None] * len(lines))
+    legend = "".join(
+        f'<div><span><span class="pc-swatch {_color(line.asset_class)}"></span>{esc(line.asset_class)}</span>'
+        f'{_num(f"{line.percent:g}%")}{f"<b>{_num(format_money(a))}</b>" if a is not None else "<span></span>"}</div>'
+        for line, a in zip(lines, amounts))
+    return (head + donut_html([(line.asset_class, line.percent) for line in lines], f"{c.equity_percent:g}%", "במניות")
+            + f'<div class="pc-legend">{legend}</div>')
 
-    # 3. פנסיה והשתלמות
-    pension = NOT_COMPUTED if p.pension is None else (
-        f'{_row("קרן פנסיה: מסלול", _value(p.pension.pension_track))}'
-        f'{_row("קרן השתלמות: מסלול", _value(p.pension.study_fund_track))}'
-        '<div class="pc-empty">המלצה על מסלול השקעה, לא על קופה או חברה מסוימת.</div>')
 
+TRACK_WHY = {
+    "100% מנייתי": "כל הכסף במניות. עולה ויורד, ויש הרבה שנים עד הפרישה",
+    "מנייתי": "רוב הכסף במניות",
+    "כללי": "שילוב של מניות ואפיקים רגועים יותר",
+    'אג"ח/שמרני': "בעיקר אפיקים רגועים",
+}
+
+
+def _pension_card(p: Proposal) -> str:
+    if p.pension is None:
+        return NOT_COMPUTED
+    track, study = p.pension.pension_track, p.pension.study_fund_track
+    rows = [("קרן פנסיה", track), ("קרן השתלמות", study)]
+    why = dict.fromkeys(TRACK_WHY[t] for t in (track, study) if t in TRACK_WHY)
+    return ("".join(_row(label, _value(f"מסלול {t}")) for label, t in rows)
+            + "".join(f'<div class="pc-empty">{esc(w)}.</div>' for w in why)
+            + '<div class="pc-empty">זה סוג המסלול, ולא קופה או חברה מסוימת.</div>')
+
+
+def proposal_html(p: Proposal) -> str:
+    """ההצעה הבסיסית: פתיחה, שלושה חלקים, וטבלת ההפקדה החודשית. כל המספרים כבר חושבו ב-proposal.py.
+    ההסבר על מה היא מבוססת נמצא בבלוק שאחריה (adjustments_html)."""
     missing = ""
     if p.missing:
         labels = [PROFILE_FIELD_LABELS.get(m, m) for m in p.missing]
         missing = _card("מה חסר כדי להשלים את ההצעה", _bullets(labels))
-    notes = f"<h4>הערות</h4>{_bullets(p.notes)}" if p.notes else ""
-    reasons = f"<details><summary>על מה ההצעה מבוססת</summary>{_bullets(p.reasons)}</details>" if p.reasons else ""
-    return missing + _card("ההצעה שלך", (
-        '<div class="pc-empty">הצעה בסוגי נכסים, מחושבת בקוד לפי הטופס והדיווחים החודשיים. ההחלטה שלך.</div>'
-        f'<div class="pc-columns"><div><h4>1. ביטחון: קרן חירום וחובות</h4>{safety}'
-        f"</div><div><h4>2. ההון הקיים</h4>{capital}</div>"
-        f"<div><h4>3. פנסיה והשתלמות</h4>{pension}{notes}</div></div>{reasons}"))
+    part = lambda title, inner: f'<div class="pc-card"><h4 class="pc-step">{esc(title)}</h4>{inner}</div>'
+    deposit = _proposal_deposit(p)
+    if deposit:
+        wait = ('<div class="pc-empty">עד שקרן החירום מלאה, ההפקדות הולכות קודם אליה. אחרי זה, כך:</div>'
+                if p.safety and p.safety.shortfall else "")
+        deposit = _card("ההפקדה של כל חודש", wait + deposit)
+    notes = _card("כדאי לדעת", _bullets(p.notes)) if p.notes else ""
+    return ('<div class="pc-prop">' + missing + (
+        f'<div class="pc-card"><div class="pc-card-head"><h3>ההצעה שלך</h3>{BASE_CHIP}</div>'
+        f'<p class="pc-lead">{esc(_opening(p))}</p>'
+        '<div class="pc-empty">חושב לפי הטופס והדיווחים החודשיים. ההחלטה שלך.</div></div>'
+        '<div class="pc-three">' + part("1. ביטחון", _safety_card(p.safety)) + part("2. ההון הקיים", _capital_card(p))
+        + part("3. פנסיה והשתלמות", _pension_card(p)) + "</div>") + deposit + notes + "</div>")
 
 
-# --- התאמות מוצעות (adjustments.py) ---
+# --- למה דווקא ההצעה הזאת: ההתאמה האישית (adjustments.py) ---
 ADJUSTMENT_STATUS = {
     "pending": ('<span class="pc-chip pc-chip-wait">ממתינה לאישור שלך</span>',
-                "ההתאמה לא בתוקף עד שתאשר אותה. בלי אישור, ההצעה הבסיסית והדוח החודשי לא משתנים."),
+                "היא מופיעה כאן, ואתה מחליט אם לאשר אותה. עד אז ההצעה הבסיסית היא זו שבתוקף."),
     "approved": ('<span class="pc-chip pc-chip-ok">אישרת: בתוקף</span>',
-                 "הדוח החודשי והסוכן משתמשים בהצעה המותאמת. הפרופיל שלך לא השתנה."),
+                 "אישרת אותה, ולכן הדוח החודשי והסוכן משתמשים בה. אפשר לחזור להצעה הבסיסית בכל רגע."),
 }
-NO_ADJUSTMENT_TEXT = "לא נמצא בנתונים שלך גורם שמצדיק התאמה. ההצעה הבסיסית בתוקף."
+NO_ADJUSTMENT_TEXT = "ההצעה מבוססת על הנתונים שהזנת, בלי התאמות אישיות."
+FACTOR_TEXT = {
+    "unstable_income": "ההכנסה שלך משתנה מחודש לחודש",
+    "self_employed": "את/ה עצמאי/ת, וההכנסה יכולה להשתנות",
+    "dependents": "יש מי שתלוי בהכנסה שלך",
+    "high_debt_service": "ההחזר החודשי על החובות גבוה",
+    "near_term_goal": "יש הוצאה גדולה או יעד בשנים הקרובות",
+    "health_or_family_risk": "יש מצב בריאותי או משפחתי שעלול לפגוע בהכנסה",
+}
+
+
+def _reasons_details(p: Proposal) -> str:
+    return f"<details><summary>על מה ההצעה מבוססת</summary>{_bullets(p.reasons)}</details>" if p.reasons else ""
 
 
 def _before_after_rows(base: Proposal, adjusted: Proposal) -> str:
     rows = []
+    shown = lambda text: esc(text) if any("א" <= c <= "ת" for c in text) else _num(text)  # "6 חודשים" נשאר מימין לשמאל
 
     def row(label, before, after):
         mark = ' style="font-weight:700"' if before != after else ""
-        rows.append(f"<tr><td>{esc(label)}</td><td>{esc(before)}</td><td{mark}>{esc(after)}</td></tr>")
+        rows.append(f"<tr><td>{esc(label)}</td><td>{shown(before)}</td><td{mark}>{shown(after)}</td></tr>")
 
     if base.capital and adjusted.capital:
-        row("מניות בתמהיל", f"{base.capital.equity_percent:g}%", f"{adjusted.capital.equity_percent:g}%")
+        row("מניות, סך הכול", f"{base.capital.equity_percent:g}%", f"{adjusted.capital.equity_percent:g}%")
         for b, a in zip(base.capital.allocation, adjusted.capital.allocation):
-            row(b.asset_class, f"{b.percent:g}%", f"{a.percent:g}%")
-        row("עודף נזיל להשקעה", _amount(base.capital.liquid_surplus), _amount(adjusted.capital.liquid_surplus))
+            if b.percent or a.percent:
+                row(b.asset_class, f"{b.percent:g}%", f"{a.percent:g}%")
+        if base.capital.liquid_surplus or adjusted.capital.liquid_surplus:
+            row("כסף קיים להשקעה", *(format_money(c.liquid_surplus) if c.liquid_surplus else "אין"
+                                      for c in (base.capital, adjusted.capital)))
     if base.safety and adjusted.safety and base.safety.emergency_target_months is not None:
-        bs, ad = base.safety, adjusted.safety
-        row("יעד קרן חירום", f"{bs.emergency_target_months} חודשים · {_amount(bs.emergency_target_amount)}",
-            f"{ad.emergency_target_months} חודשים · {_amount(ad.emergency_target_amount)}")
-        row("חסר בקרן החירום", _amount(bs.shortfall), _amount(ad.shortfall))
-    if base.safety and adjusted.safety and base.safety.steps:
-        row("הצעד הראשון", base.safety.steps[0].split(":")[0], (adjusted.safety.steps or ["—"])[0].split(":")[0])
+        both = (base.safety, adjusted.safety)
+        row("יעד קרן החירום", *(_months(s.emergency_target_months) for s in both))
+        row("סכום היעד", *(format_money(s.emergency_target_amount) for s in both))
+        row("חסר בקרן החירום", *(format_money(s.shortfall) if s.shortfall else "הקרן מלאה" for s in both))
+    if base.safety and adjusted.safety and base.safety.steps and adjusted.safety.steps:
+        first = [s.steps[0].split(":")[0] for s in (base.safety, adjusted.safety)]
+        if first[0] != first[1]:
+            row("הצעד הראשון", *first)
     return "".join(rows)
 
 
 def adjustments_html(view: AdjustmentView, prefix: str = "") -> str:
-    """בלוק "מה השפיע עליך" ובלוק "הצעה מותאמת" (לפני/אחרי) לצד ההצעה הבסיסית. כל המספרים חושבו ב-adjustments.py.
-    הסיבות נכתבו על ידי המודל, ולכן הן עוברות escape ומוצגות כטקסט בלבד."""
+    """סוף ההצעה: האם הוצעה התאמה אישית, למה, ומה היא משנה. נאמר שכלי AI התערב רק כשיש התאמה בפועל.
+    כל המספרים חושבו ב-adjustments.py. הסיבות נכתבו על ידי המודל, ולכן הן עוברות escape ומוצגות כטקסט בלבד."""
     head = banner_html(prefix) if prefix else ""
     if view.status == "none" or view.adjustments is None or view.adjusted is None:
-        return head + _card("הצעה מותאמת", f'<div class="pc-empty">{esc(NO_ADJUSTMENT_TEXT)}</div>')
+        return head + _card(WHY_TITLE, f"<p>{esc(NO_ADJUSTMENT_TEXT)}</p>{_reasons_details(view.base)}")
     adj = view.adjustments
     chip, explain = ADJUSTMENT_STATUS[view.status]
-    factors = _chips([FACTOR_LABELS[f] for f in adj.factors])
-    reasons = _bullets(adj.reasons) if adj.reasons else '<div class="pc-empty">המודל לא פירט סיבות.</div>'
-    influence = _card("מה השפיע עליך", f'<div style="margin-bottom:8px">{factors}</div>{reasons}'
-                      '<div class="pc-empty">הגורמים נבחרו מתוך רשימה סגורה, והקוד חתך את ההתאמה לגבולות קבועים.</div>')
+    factors = [FACTOR_TEXT[f] for f in adj.factors if f in FACTOR_TEXT]
+    because = f"בגלל המצב שלך ({'; '.join(factors)})" if factors else "לפי הנתונים שלך"
+    reasons = (f'<h4>מה כלי ה-AI ראה בנתונים שלך</h4>{_bullets(adj.reasons)}' if adj.reasons else "")
     replace = ('<div class="pc-empty">יש כבר התאמה מאושרת. אישור של זו יחליף אותה.</div>'
                if view.replaces_approved else "")
-    table = ('<div class="pc-scroll"><table class="pc-table"><tr><th></th><th>הצעה בסיסית</th><th>הצעה מותאמת</th></tr>'
-             + _before_after_rows(view.base, view.adjusted) + "</table></div>")
-    adjusted = (f'<div class="pc-card"><div class="pc-card-head"><h3>הצעה מותאמת</h3>{chip}</div>'
-                f'<div class="pc-empty">{esc(explain)}</div>{replace}{table}</div>')
-    return head + influence + adjusted
+    table = (f'<table class="pc-table pc-compare"><thead><tr><th></th><th>{BASE_CHIP}</th><th>{ADJUSTED_CHIP}</th></tr></thead>'
+             + _before_after_rows(view.base, view.adjusted) + "</table>")
+    deposit = _proposal_deposit(view.adjusted)
+    deposit = f"<details><summary>ההפקדה של כל חודש, לפי ההצעה המותאמת</summary>{deposit}</details>" if deposit else ""
+    return head + (
+        f'<div class="pc-card"><div class="pc-card-head"><h3>{WHY_TITLE}</h3>{chip}</div>'
+        f"<p>ההצעה הבסיסית נבנתה לפי הכללים שלנו. {esc(because)} כלי AI הציע התאמה אישית. {esc(explain)}</p>"
+        + reasons + replace
+        + f"<h4>מה משתנה</h4>{table}{deposit}{_reasons_details(view.adjusted)}"
+        '<div class="pc-empty">הקוד מגביל את ההתאמה לשינוי קטן, ומחשב את כל המספרים. ההחלטה תמיד שלך.</div></div>')
+
+
+WHY_TITLE = "למה דווקא ההצעה הזאת"
 
 
 # --- דיווח חודשי (proposal.monthly_report) ---
 def monthly_report_html(r: MonthlyReport, safety: SafetySection | None = None) -> str:
     """מה לעשות עם הסכום להשקעה החודש, ולמה. כל המספרים חושבו ב-monthly.py. safety: קרן החירום אחרי הדיווח."""
     a = r.allocation
-    targets = []
-    if a.emergency_amount:
-        targets.append((f"קרן חירום ({a.emergency_asset_class})", a.emergency_amount))
-    targets += [(line.asset_class, line.amount) for line in (a.lines or []) if line.amount]
-    if a.unallocated:
-        targets.append(("לא חולק (חסרים נתונים)", a.unallocated))
+    rows = [(f"קרן חירום ({a.emergency_asset_class})", a.emergency_asset_class, a.emergency_amount, EMERGENCY_WHY)]
+    rows += [(line.asset_class, line.asset_class, line.amount, ASSET_WHY[line.asset_class]) for line in a.lines or []]
+    rows.append(("לא חולק (חסרים נתונים)", "", a.unallocated, UNALLOCATED_WHY))
     top = (f'<div class="pc-big"><p>מה לעשות עם הכסף של {esc(month_label(r.period))}</p>'
            f'<div class="pc-total">{format_money(r.set_aside)}</div>'
-           + "".join(_row(label, _value(format_money(amount))) for label, amount in targets)
            + (f"<p>מתוכנן: הסכומים ייכנסו למצב שלך כשיגיע {esc(month_label(r.period))}.</p>" if is_planned(r.period) else "")
-           + cushion_html(safety) + "</div>")
+           + cushion_html(safety) + "</div>" + _card("לאן הולך הכסף", deposit_table_html(rows, r.set_aside)))
 
-    facts = [("נטו", format_money(r.household_net))]
-    if any(v is not None for v in (r.partner_net, r.partner_pension, r.partner_study_fund)):
-        facts = [("נטו: שלך · בן/בת הזוג · משותף",
-                  f"{format_money(r.net)} · {_amount(r.partner_net)} · {format_money(r.household_net)}"),
-                 ("פנסיה: שלך · בן/בת הזוג · סה\"כ",
-                  f"{format_money(r.pension_contributions)} · {_amount(r.partner_pension)} · {format_money(r.total_pension)}"),
-                 ("השתלמות: שלך · בן/בת הזוג · סה\"כ",
-                  f"{format_money(r.study_fund_contributions)} · {_amount(r.partner_study_fund)} · {format_money(r.total_study_fund)}")]
+    def shared(label, own, partner, total):
+        """שורה לכל סכום. בלי סכום של בן/בת הזוג שורה אחת, וסכום 0 לא מוצג."""
+        rows = ([(label, total)] if not partner else
+                [(f"{label}: שלך", own), (f"{label}: בן/בת הזוג", partner), (f"{label}: משותף", total)])
+        return [(name, format_money(amount)) for name, amount in rows if amount]
+
+    facts = [*shared("נטו", r.net, r.partner_net, r.household_net),
+             *shared("הפקדה לפנסיה", r.pension_contributions, r.partner_pension, r.total_pension),
+             *shared("הפקדה להשתלמות", r.study_fund_contributions, r.partner_study_fund, r.total_study_fund)]
     if r.percent_base:
         facts.append(("האחוז חושב על", r.percent_base))
     facts += [("נשאר להוצאות", format_money(r.free_to_spend)),
-              ("הפקדות לפנסיה ולהשתלמות", f"{format_money(r.total_pension)} · {format_money(r.total_study_fund)}"),
               ("סך החיסכון החודש", format_money(r.total_saved_this_month))]
     missing = ("<h4>מה חסר בפרופיל</h4>" + _bullets([PROFILE_FIELD_LABELS.get(m, m) for m in a.missing])
                if a.missing else "")

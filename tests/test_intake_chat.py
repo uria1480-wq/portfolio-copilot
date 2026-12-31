@@ -6,13 +6,13 @@ import pytest
 pytest.importorskip("gradio")
 
 from test_flow_interview import new_store
-from test_intake import FORM, filled, submit
+from test_intake import FORM, filled, save_with, submit
 from test_suggest_adjustments import FakeLLM
 
 from portfolio_copilot import agent
 from portfolio_copilot import app as appmod
 from portfolio_copilot.intake import (CHAT_SUMMARY_REPLY, FORM_FIELDS, MAX_CHAT_MESSAGES, IntakeDetails, apply_details,
-                                      apply_form, chat_reply, details_warnings, messages_left,
+                                      apply_form, chat_reply, details_token, details_warnings, messages_left,
                                       without_save_claims)
 from portfolio_copilot.proposal import build_proposal
 from portfolio_copilot.restrictions import US_EQUITY
@@ -125,62 +125,55 @@ def test_details_approved_before_the_form_is_saved_are_kept():
 # ---------- המסך ----------
 def test_chat_journey(monkeypatch):
     store, uid = new_store()
-    send, _ = appmod.make_intake_chat_handler(store, uid)
+    send = appmod.make_intake_chat_handler(store, uid)
     answers(monkeypatch, QUESTION)
-    box, history, shown, info, summary, pending, _ = send("לא רוצה מניות בארה\"ב, ואולי נעבור", [], *BOXES)
-    assert box == "" and shown == history and len(history) == 2 and "נשארו 9" in info and pending is None and summary == ""
+    box, history, shown, info, pending, card = send("לא רוצה מניות בארה\"ב, ואולי נעבור", [], None, [], *BOXES)
+    assert box == "" and shown == history and len(history) == 2 and "נשארו 9" in info
+    assert pending.no_buy == [US_EQUITY] and "לא לקנות: מדד מניות ארה&quot;ב" in card  # הכרטיס מתעדכן בכל תור
 
     answers(monkeypatch, SUMMARY)
-    _, history, _, _, summary, pending, buttons = send("בעוד שנתיים", history, *BOXES)
-    assert f"לא לקנות: מדד מניות ארה&quot;ב" in summary and "מעבר דירה" in summary and buttons["visible"]
-    assert store.load_profile(uid) == InvestorProfile()  # שום דבר לא נשמר לפני האישור
+    _, history, _, _, pending, card = send("בעוד שנתיים", history, None, [], *BOXES)
+    assert "מעבר דירה" in card and "TSLA" in card and store.load_profile(uid) == InvestorProfile()
 
-    out = appmod.make_intake_chat_decision_handler(store, uid, True)(pending, *BOXES)
+    out = save_with(store, uid, details_token(None, pending), None, pending)
     saved = store.load_profile(uid)
     assert saved.no_buy_symbols == [US_EQUITY, "TSLA"] and saved.life_notes == ["מעבר דירה בעוד שנתיים"]
-    assert out[1] == [] and out[5] is None and out[7] == ["שכיר/ה", "סטודנט/ית"]  # הסימון בטופס לא נמחק
-    submit(store, uid)
-    assert store.load_profile(uid).is_complete() and store.load_profile(uid).no_buy_symbols == [US_EQUITY, "TSLA"]
+    assert saved.is_complete() and out[2] is None and out[4] == out[5] == [] and out[3] == ""
+    assert out[7] == ["שכיר/ה", "סטודנט/ית"]  # הסימון בטופס לא נמחק
 
 
-def test_rejected_summary_is_not_saved(monkeypatch):
+def test_removed_chat_detail_does_not_come_back_in_the_next_turn(monkeypatch):
     store, uid = new_store()
-    out = appmod.make_intake_chat_decision_handler(store, uid, False)(IntakeDetails(no_buy=["TSLA"]), *BOXES)
-    assert store.load_profile(uid) == InvestorProfile() and "לא נשמר כלום" in out[3] and out[1] == []
+    answers(monkeypatch, SUMMARY)
+    send = appmod.make_intake_chat_handler(store, uid)
+    _, history, _, _, pending, _ = send("א", [], None, [], *BOXES)
+    _, pending, removed, card = appmod.make_remove_detail_handler(store, uid)("chat.no_buy.1", None, pending, [], *BOXES)
+    assert pending.no_buy == [US_EQUITY] and "TSLA" not in card
+    *_, pending, card = send("ב", history, None, removed, *BOXES)
+    assert pending.no_buy == [US_EQUITY] and "TSLA" not in card
 
 
 def test_failed_message_is_not_counted_and_stays_in_the_box(monkeypatch):
     store, uid = new_store()
     answers(monkeypatch, RuntimeError("timeout"))
-    send, _ = appmod.make_intake_chat_handler(store, uid)
-    box, history, _, info, *_ = send("שלום", [], *BOXES)
+    box, history, _, info, *_ = appmod.make_intake_chat_handler(store, uid)("שלום", [], None, [], *BOXES)
     assert box == "שלום" and history == [] and "לא נספרה" in info
 
 
 def test_no_llm_call_for_empty_message_or_after_the_limit(monkeypatch):
     store, uid = new_store()
     fake = answers(monkeypatch, QUESTION)
-    send, finish = appmod.make_intake_chat_handler(store, uid)
+    send = appmod.make_intake_chat_handler(store, uid)
     full = user(*("א" for _ in range(MAX_CHAT_MESSAGES)))
-    send(" ", [], *BOXES), send("עוד", full, *BOXES), finish([], None, *BOXES)
+    send(" ", [], None, [], *BOXES), send("עוד", full, None, [], *BOXES)
     assert fake.calls == []
 
 
-def test_save_summarizes_an_open_chat_and_waits_for_approval(monkeypatch):
+def test_chat_that_ends_without_details_says_so(monkeypatch):
     store, uid = new_store()
-    status, *_ = submit(store, uid)
-    on_save = appmod.make_chat_on_save_handler(store, uid)
-    fake = answers(monkeypatch, SUMMARY)
-    new_status, *chat = on_save(status, user("אולי נעבור"), None, *BOXES)
-    assert "נשאר לאשר" in new_status and chat[5] is not None
-    assert appmod.next_tab(new_status, None).selected == "picture"  # המעבר לא מחכה לאישור, והתזכורת עוברת איתו
-    assert "הסיכום של הצ" in appmod.waiting_notice(new_status, None, chat[5])
-    on_save(status, [], None, *BOXES), on_save(appmod.form_errors_html({"age": "חסר"}), user("א"), None, *BOXES)
-    assert len(fake.calls) == 1  # בלי שיחה, או כשהטופס לא נשמר, אין קריאה ל-LLM
-
     answers(monkeypatch, {**EMPTY, "reply": "תודה", "done": True})
-    _, *chat = on_save(status, user("אין לי מה להוסיף"), None, *BOXES)
-    assert chat[5] is None and chat[1] == [] and "אין משהו חדש" in chat[3]
+    _, history, shown, info, pending, card = appmod.make_intake_chat_handler(store, uid)("אין לי מה להוסיף", [], None, [], *BOXES)
+    assert pending is None and card == "" and history == [] and len(shown) == 2 and "אין משהו חדש" in info
 
 
 # ---------- איפוס ----------

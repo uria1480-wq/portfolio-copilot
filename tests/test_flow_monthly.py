@@ -143,7 +143,7 @@ def test_married_monthly_report_with_and_without_partner_net():
     own = run(40000, 0, 0, "אחוז מהנטו", 10)
     assert 'pc-total">₪4,000<' in own and "נטו שלך" in own
     both = run(40000, 0, 0, "אחוז מהנטו", 10, 20000)
-    assert 'pc-total">₪6,000<' in both and "נטו משותף" in both and "נטו: שלך · בן/בת הזוג · משותף" in both
+    assert 'pc-total">₪6,000<' in both and all(f"נטו: {who}" in both for who in ("שלך", "בן/בת הזוג", "משותף"))
     assert store.list_salary_events(uid)[0]["partner_net"] == 20000
     assert store.load_profile(uid).spouse_monthly_net_income == 15000  # לא נשמר בפרופיל
 
@@ -186,7 +186,7 @@ def test_married_with_partner_values_saves_own_partner_and_combined():
     store.save_profile(uid, complete_profile(marital_status="נשוי", spouse_monthly_net_income=15000,
                                              liquid_savings=100000))
     html = appmod.make_monthly_handler(store, uid)(20000, 2000, 800, "אחוז מהנטו", 10, 15000, 1500, 600)
-    assert 'pc-total">₪3,500<' in html and "נטו משותף" in html
+    assert 'pc-total">₪3,500<' in html and "נטו: משותף" in html
     e = store.list_salary_events(uid)[0]
     assert (e["net"], e["partner_net"], e["household_net"]) == (20000, 15000, 35000)
     assert (e["pension_contributions"], e["partner_pension"], e["total_pension"]) == (2000, 1500, 3500)
@@ -420,7 +420,7 @@ def test_planning_a_later_month_counts_what_was_planned_before_it():
 def save_form(store, uid, **typed):
     """שמירת הטופס כמו שהוא מוצג עכשיו, עם מה שהמשתמש שינה בו."""
     shown = {f: u["value"] for f, u in zip(appmod.FORM_FIELDS, appmod.make_form_refresh_handler(store, uid)())}
-    status, *_ = appmod.make_form_handler(store, uid)(*[{**shown, **typed}[f] for f in appmod.FORM_FIELDS], "")
+    status, *_ = appmod.make_save_handler(store, uid)("", None, None, None, [], *[{**shown, **typed}[f] for f in appmod.FORM_FIELDS], "")
     assert "הטופס נשמר" in status
     return store.load_profile(uid)
 
@@ -572,3 +572,10 @@ def test_payslip_warnings_are_escaped():
 
     html = payslip_status_html(appmod.PAYSLIP_OK, ["<b>x</b>"])
     assert "<b>x</b>" not in html and "&lt;b&gt;x&lt;/b&gt;" in html
+
+
+def test_report_leaves_out_zero_amounts():
+    store, uid = new_store()
+    store.save_profile(uid, complete_profile(marital_status="נשוי", spouse_monthly_net_income=0, liquid_savings=100000))
+    html = appmod.make_monthly_handler(store, uid)(20000, 0, 0, "אחוז מהנטו", 10, 0, 0, 0)
+    assert "₪0<" not in html and "הפקדה לפנסיה" not in html and "₪20,000" in html and "pc-deposit" in html

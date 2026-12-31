@@ -55,7 +55,7 @@ def format_value(kind: str, value) -> str:
 
 def _row(key, label, kind, value, source, unknown=False) -> dict:
     status = "unknown" if unknown else "missing" if value is None else "known"
-    return {"key": key, "label": label, "value": value, "display": format_value(kind, value),
+    return {"key": key, "label": label, "kind": kind, "value": value, "display": format_value(kind, value),
             "source": source, "status": status, "added": None, "added_source": None, "detail": None}
 
 

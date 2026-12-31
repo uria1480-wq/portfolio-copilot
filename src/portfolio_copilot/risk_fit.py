@@ -16,7 +16,7 @@ from typing import Literal
 from pydantic import BaseModel, StrictBool, field_validator, model_validator
 
 from portfolio_copilot.adjustments import FALSE_VALUES, _data_json
-from portfolio_copilot.intake import GOAL_CHOICES
+from portfolio_copilot.intake import GOAL_CHOICES, deposit_field, form_values
 from portfolio_copilot.proposal import Proposal
 from portfolio_copilot.schemas import InvestorProfile
 
@@ -156,13 +156,13 @@ def data_hash(profile: InvestorProfile) -> str:
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
-def keep_choice(store, user_id: int, key: str) -> None:
-    """המשתמש נשאר עם הבחירה. key: ה-data_hash של הנתונים שעליהם ההערה הוצגה. הפרופיל לא משתנה."""
-    store.set_state(user_id, CHOICE_KEY, {"hash": key, "choice": KEPT})
+def keep_choice(store, user_id: int, key: str, name: str = CHOICE_KEY) -> None:
+    """המשתמש נשאר עם הבחירה. key: ה-hash של הנתונים שעליהם ההערה הוצגה. הפרופיל לא משתנה."""
+    store.set_state(user_id, name, {"hash": key, "choice": KEPT})
 
 
-def is_kept(store, user_id: int, key: str) -> bool:
-    record = store.get_state(user_id, CHOICE_KEY) or {}
+def is_kept(store, user_id: int, key: str, name: str = CHOICE_KEY) -> bool:
+    record = store.get_state(user_id, name) or {}
     return record.get("choice") == KEPT and record.get("hash") == key
 
 
@@ -180,3 +180,35 @@ def risk_fit_note(profile: InvestorProfile, base_proposal: Proposal, store, user
     # אין רמה זהירה משמרני, ואין מסוכנת מאגרסיבי: הערה כזאת סותרת את הבחירה עצמה
     impossible = {LOWEST_RISK: "too_aggressive", HIGHEST_RISK: "too_conservative"}
     return None if impossible.get(profile.recommended_risk_level) == fit.direction else fit
+
+
+# ---------- מה מוצג בחלון אחרי "שמור והמשך" ----------
+DEPOSIT_KEY = "kept_deposit"
+DEPOSIT_FIELDS = ("monthly_deposit", "monthly_net_income", "spouse_monthly_net_income", "monthly_expenses",
+                  "monthly_debt_payments", "marital_status")
+
+
+class SaveNotes(BaseModel):
+    """ההערות בחלון. keys: מה לסמן כשהמשתמש נשאר עם הבחירה (מפתח ב-state -> hash)."""
+    risk: RiskFit | None = None
+    deposit: str | None = None
+    keys: dict[str, str]
+
+
+def _deposit_hash(profile: InvestorProfile) -> str:
+    return hashlib.sha256(profile.model_dump_json(include=set(DEPOSIT_FIELDS)).encode()).hexdigest()
+
+
+def save_notes(profile: InvestorProfile, base_proposal: Proposal, store, user_id: int, checker) -> SaveNotes | None:
+    """ההערה על רמת הסיכון, והאזהרה הקיימת על הפקדה שגבוהה ממה שנשאר בחודש (intake.deposit_field). None = אין חלון."""
+    keys = {}
+    deposit = deposit_field(form_values(profile), True).warning
+    deposit_key = _deposit_hash(profile)
+    if deposit and is_kept(store, user_id, deposit_key, DEPOSIT_KEY):
+        deposit = None
+    if deposit:
+        keys[DEPOSIT_KEY] = deposit_key
+    risk = risk_fit_note(profile, base_proposal, store, user_id, checker)
+    if risk:
+        keys[CHOICE_KEY] = data_hash(profile)
+    return SaveNotes(risk=risk, deposit=deposit, keys=keys) if keys else None

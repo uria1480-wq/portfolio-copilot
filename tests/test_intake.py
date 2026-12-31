@@ -19,7 +19,7 @@ from portfolio_copilot.agent_tools import run_profile_tool
 from portfolio_copilot.db import Store
 from portfolio_copilot.intake import (DEPOSIT_ABOVE_SURPLUS, FORM_FIELDS, IntakeDetails, amounts_in_text, apply_details,
                                       apply_form, deposit_field, deposit_is_manual, suggested_monthly_deposit,
-                                      details_messages, details_warnings, extract_details, form_values, preview_profile, texts_for_llm,
+                                      details_messages, details_token, details_warnings, extract_details, form_values, preview_profile, texts_for_llm,
                                       years_in_text)
 from portfolio_copilot.proposal import emergency_target_months
 from portfolio_copilot.proposal import build_proposal
@@ -237,47 +237,85 @@ def test_agent_tool_accepts_several_statuses():
 # ---------- דרך ה-handlers של הממשק ----------
 def submit(store, uid, **kw):
     values = {**FORM, **kw}
-    return appmod.make_form_handler(store, uid)(*[values[f] for f in FORM_FIELDS])
+    out = appmod.make_save_handler(store, uid)("", None, None, None, [], *[values[f] for f in FORM_FIELDS], False)
+    return out[0], *out[8:]  # (הודעה, *תצוגות הפרופיל)
 
 
-def test_form_journey_with_approval(monkeypatch):
+def boxes(**kw):
+    return [{**FORM, **kw}[f] for f in FORM_FIELDS]
+
+
+def save_with(store, uid, token, text=None, chat=None, read_texts=None, **kw):
+    """"שמור והמשך" כשיש פרטים בכרטיס. token: מזהה הכרטיס שהמשתמש ראה."""
+    return appmod.make_save_handler(store, uid)(token, text, chat, read_texts, [], *boxes(**kw), False)
+
+
+def test_form_journey_the_save_click_approves_what_is_shown(monkeypatch):
     store, uid = new_store()
     fake = FakeLLM(json.dumps(ANSWER, ensure_ascii=False))
     monkeypatch.setattr(agent, "client", fake)
+    typed = dict(life_stage_text="סטודנט עם עסק", investment_goal=TEXT)
+    read = appmod.make_read_text_handler(store, uid)
 
-    status, texts, profile, *_ = submit(store, uid, life_stage_text="סטודנט עם עסק", investment_goal=TEXT)
-    assert texts == {"שלב בחיים": "סטודנט עם עסק", "יעד": TEXT} and fake.calls == [] and store.load_profile(uid) == profile  # נשמר לפני ה-LLM
-    assert not store.load_profile(uid).missing_fields()
+    pending, texts, card = read(None, None, None, [], *boxes(**typed))
+    assert texts == {"שלב בחיים": "סטודנט עם עסק", "יעד": TEXT} and "כך הבנתי" in card and "תיקון מחשבים" in card
+    assert store.load_profile(uid) == InvestorProfile()  # קריאה לבדה לא שומרת כלום
+    assert "value" not in read(texts, pending, None, [], *boxes(**typed))[0] and len(fake.calls) == 1  # לא נקרא פעמיים
 
-    _, html, pending, _ = appmod.make_details_handler(store, uid)(texts)
-    assert "כך הבנתי" in html and "תיקון מחשבים" in html and store.load_profile(uid).income_sources == []
-    out = appmod.make_details_decision_handler(store, uid, True)(pending)
-    assert len(fake.calls) == 1 and out[4] == THREE and store.load_profile(uid).income_sources == pending.income_sources
+    status, left, _, card, *_, statuses, profile, _, _ = save_with(store, uid, details_token(pending, None), pending,
+                                                                   None, texts, **typed)
+    assert appmod.form_is_saved(status) and left is None and card == "" and statuses == THREE
+    assert profile == store.load_profile(uid) and profile.income_sources == pending.income_sources
+    assert read(None, None, None, [], *boxes(**typed)) == (None, texts, "") and len(fake.calls) == 1  # גם לא אחרי טעינה מחדש
 
 
-def test_rejected_details_are_not_saved():
+def test_removed_detail_is_not_saved_and_not_offered_again(monkeypatch):
     store, uid = new_store()
-    submit(store, uid)
-    before = store.load_profile(uid)
-    appmod.make_details_decision_handler(store, uid, False)(IntakeDetails.model_validate(ANSWER))
-    assert store.load_profile(uid) == before
+    fake = FakeLLM(json.dumps(ANSWER, ensure_ascii=False))
+    monkeypatch.setattr(agent, "client", fake)
+    pending, *_ = appmod.make_read_text_handler(store, uid)(None, None, None, [], *boxes(life_stage_text="א"))
+    remove = appmod.make_remove_detail_handler(store, uid)
+    pending, _, removed, card = remove("text.life_notes.0", pending, None, [], *boxes())
+    assert "מתחתן" not in card and pending.life_notes == [] and "תיקון מחשבים" in card
+    again, *_ = appmod.make_read_text_handler(store, uid)(None, None, None, removed, *boxes(life_stage_text="אחר"))
+    assert again.life_notes == []
+    save_with(store, uid, details_token(pending, None), pending)
+    saved = store.load_profile(uid)
+    assert saved.life_notes == [] and len(saved.income_sources) == 2
 
 
-def test_no_text_means_no_llm_call_and_failure_keeps_the_form(monkeypatch):
+@pytest.mark.parametrize("item", [None, "", "text", "text.life_notes.9", "text.age.0", "other.life_notes.0", "chat.no_buy.0"])
+def test_removing_something_that_is_not_there_changes_nothing(item):
+    store, uid = new_store()
+    pending = IntakeDetails.model_validate(ANSWER)
+    assert appmod.make_remove_detail_handler(store, uid)(item, pending, None, [], *boxes())[:3] == (pending, None, [])
+
+
+@pytest.mark.parametrize("token", ["", "old"])
+def test_details_that_were_not_on_screen_are_not_saved(token):
+    store, uid = new_store()
+    pending = IntakeDetails.model_validate(ANSWER)
+    status, left, _, card, *_ = save_with(store, uid, token, pending)
+    assert appmod.form_is_saved(status) and left == pending and "כך הבנתי" in card
+    assert store.load_profile(uid).income_sources == [] and store.load_profile(uid).is_complete()
+
+
+def test_no_text_means_no_llm_call_and_failure_is_not_marked_as_read(monkeypatch):
     store, uid = new_store()
     fake = FakeLLM(RuntimeError("timeout"))
     monkeypatch.setattr(agent, "client", fake)
-    _, text, *_ = submit(store, uid)
-    appmod.make_details_handler(store, uid)(text)
-    assert text == {} and fake.calls == []
-    status, _, pending, _ = appmod.make_details_handler(store, uid)({"הערות": "משהו"})
-    assert "הטופס נשמר" in status and pending is None and store.load_profile(uid).is_complete()
+    read = appmod.make_read_text_handler(store, uid)
+    assert read(None, None, None, [], *boxes(life_stage_text=None, investment_goal="קניית דירה")) == (None, {}, "")
+    assert fake.calls == []
+    assert read(None, None, None, [], *boxes(life_stage_text="משהו")) == (None, None, "") and fake.calls
 
 
-def test_invalid_form_shows_field_name_and_skips_llm():
+def test_invalid_form_shows_field_name_and_saves_nothing():
     store, uid = new_store()
-    status, text, *_ = submit(store, uid, life_stage_text="משהו", age=None)
-    assert "גיל" in status and "עוד לא נשמר" in status and text == {} and store.load_profile(uid) == InvestorProfile()
+    pending = IntakeDetails.model_validate(ANSWER)
+    status, *kept = save_with(store, uid, details_token(pending, None), pending, age=None)
+    assert "גיל" in status and "עוד לא נשמר" in status and store.load_profile(uid) == InvestorProfile()
+    assert all(isinstance(k, dict) and "value" not in k for k in kept[:7])  # הכרטיס והשיחה נשארים
 
 
 def test_chat_correction_reaches_the_form():
@@ -414,7 +452,7 @@ def test_page_load_uses_the_saved_manual_mark(saved, by_user, unknown, debts, sh
 
 def test_manual_mark_is_saved_with_the_form():
     store, uid = new_store()
-    save = appmod.make_form_handler(store, uid)
+    save = lambda *form: appmod.make_save_handler(store, uid)("", None, None, None, [], *form)
     for by_user in (True, False):
         save(*[FORM[f] for f in FORM_FIELDS], by_user)
         assert store.load_profile(uid).deposit_manual is by_user
@@ -531,7 +569,7 @@ def test_partial_form_with_an_invalid_value_still_previews_the_rest():
 def test_card_after_save_is_the_same_as_the_preview():
     store, uid = new_store()
     preview = panel_of(store, uid, monthly_deposit="2,000")
-    _, _, _, saved, _ = submit(store, uid, monthly_deposit="2,000")
+    _, _, saved, _ = submit(store, uid, monthly_deposit="2,000")
     assert PREVIEW in preview and SAVED in saved and PREVIEW not in saved
     strip = lambda p: p[p.index("התקדמות ההיכרות"):]
     assert strip(preview) == strip(saved)
@@ -541,7 +579,7 @@ def test_card_after_save_is_the_same_as_the_preview():
 
 def test_failed_save_keeps_the_preview():
     store, uid = new_store()
-    status, _, profile, panel, _ = submit(store, uid, investment_goal=None)
+    status, profile, panel, _ = submit(store, uid, investment_goal=None)
     assert "עוד לא נשמר" in status and profile == InvestorProfile() and "גיל 25" in panel and PREVIEW in panel
 
 

@@ -11,19 +11,20 @@ from portfolio_copilot.adjustments import (adjustment_view, adjustments_enabled,
 from portfolio_copilot.agent import (chat_step, check_risk_choice, intake_chat, read_intake_text, read_payslip,
                                      suggest_proposal_adjustments)
 from portfolio_copilot.db import ALL_HISTORY, Store
-from portfolio_copilot.intake import (FORM_FIELDS, GOAL_CHOICES, MAX_CHAT_MESSAGES, MAX_FREE_TEXT, apply_details,
+from portfolio_copilot.intake import (FORM_FIELDS, GOAL_CHOICES, MAX_CHAT_MESSAGES, MAX_FREE_TEXT, TEXTS_DONE_KEY, apply_details,
+                                      details_token, only_new, remove_detail,
                                       apply_form, deposit_field, deposit_is_manual, form_is_unsaved, details_warnings, form_values, messages_left, preview_profile, texts_for_llm)
 from portfolio_copilot.monthly import (can_report, default_savings_percent, emergency_deposited, is_planned,
                                        is_too_old, month_choices, monthly_report)
 from portfolio_copilot.proposal import build_proposal
-from portfolio_copilot.risk_fit import data_hash, keep_choice, risk_fit_note
+from portfolio_copilot.risk_fit import keep_choice, save_notes
 from portfolio_copilot.schemas import (CHILDREN_STATUSES, DEBT_PAYMENTS_TEXT, EMPLOYMENT_OPTIONS, EXPENSES_TEXT, MARITAL_OPTIONS, MAX_LIFE_STAGE_TEXT, 
                                        PARTNERED_STATUSES, UNKNOWN_ALLOWED, InvestorProfile, current_month)
 from portfolio_copilot.situation import load_situation, with_reports
 from portfolio_copilot.ui import (CSS, PROFILE_FIELD_LABELS, adjustments_html, banner_html, deposit_note_html, details_html,
                                   form_errors_html, hero_html, intake_progress_html, month_label,
                                   monthly_report_html, payslip_gap_html, payslip_pair_html,
-                                  payslip_status_html, preview_label_html, profile_html, proposal_html, risk_fit_html, waiting_html, salary_history_html,
+                                  payslip_status_html, preview_label_html, profile_html, proposal_html, save_notes_html, waiting_html, salary_history_html,
                                   situation_html, supported)
 
 USER_NAME = "demo"  # בהמשך אפשר להחליף בהתחברות אמיתית; כל הקוד כבר עובד לפי user_id
@@ -62,14 +63,7 @@ def chat_turn(store: Store, user_id: int, user_input: str, chat_history, profile
 
 
 # ---------- שלב 1: טופס היכרות (intake.py): הקוד שומר את התיבות, ה-LLM קורא רק את הטקסט החופשי ----------
-FORM_SAVED_MSG = "✅ הטופס נשמר. אפשר לעבור ל\"מצב והצעה\"."
-DETAILS_WAITING_MSG = "✅ הטופס נשמר. נשאר לאשר את מה שהבנתי מהטקסט שכתבת."
-READING_MSG = "✅ הטופס נשמר. עכשיו קורא את מה שכתבת במילים שלך..."
-DETAILS_FAILED_MSG = ("❌ הטופס נשמר, אבל לא הצלחתי לנתח את מה שכתבת במילים. הטקסט עדיין בתיבות, "
-                      "ואפשר ללחוץ שוב על \"שמור והמשך\".")
-DETAILS_EMPTY_MSG = "✅ הטופס נשמר. אין במה שכתבת פרטים שצריך להוסיף לפרופיל."
-DETAILS_APPROVED_MSG = "✅ הפרטים נוספו לפרופיל."
-DETAILS_REJECTED_MSG = "הפרטים מהטקסט לא נשמרו. הטופס עצמו שמור, ואפשר לנסח את הטקסט מחדש."
+FORM_SAVED_MSG = "✅ הטופס נשמר."
 
 
 def intake_panel_html(profile: InvestorProfile, unsaved: bool = False) -> str:
@@ -88,195 +82,222 @@ def _profile_views(profile: InvestorProfile) -> tuple:
     return profile, intake_panel_html(profile), profile_html(profile)
 
 
-def make_form_handler(store: Store, user_id: int):
-    """"שמור והמשך": ערכי הטופס (לפי סדר FORM_FIELDS, ואחריהם האם הסכום החודשי ידני) -> apply_form. בלי LLM, ולכן מיידי.
-    מחזיר (הודעה, הטקסטים שממתינים לחילוץ (מילון, ריק = אין), *תצוגות הפרופיל)."""
-    def save(*args):
+# ---------- הכרטיס "כך הבנתי": מה שהמודל חילץ מהתיבות ומהצ'אט, עד שהמשתמש שומר ----------
+def _details_card(store: Store, user_id: int, values: dict, text, chat) -> str:
+    profile = preview_profile(store.load_profile(user_id), values)
+    return details_html(text, chat, [w for d in (text, chat) if d for w in details_warnings(profile, d)])
+
+
+def _to_show(store: Store, user_id: int, values: dict, details, removed):
+    return only_new(store.load_profile(user_id), values["employment_status"], details, removed)
+
+
+def make_read_text_handler(store: Store, user_id: int):
+    """קורא את מה שנכתב במילים (קריאה אחת ל-LLM לכל התיבות יחד), כשיוצאים מהתיבה, ואחרי שמירה אם עוד לא נקרא.
+    טקסט שכבר נקרא, או שכבר נשמר מה שיש בו, לא נקרא שוב. שום דבר לא נכנס לפרופיל כאן.
+    מחזיר (הפרטים מהתיבות או None, הטקסטים שנקראו, הכרטיס). כשל: הטקסטים לא מסומנים כנקראו."""
+    def read(read_texts, _pending, chat, removed, *form):
+        values = dict(zip(FORM_FIELDS, form))
+        texts = texts_for_llm(values)
+        if texts == read_texts:
+            return tuple(NOCHANGE() for _ in range(3))
+        if not texts or texts == store.get_state(user_id, TEXTS_DONE_KEY):
+            return None, texts, _details_card(store, user_id, values, None, chat)
+        details = read_intake_text(texts, preview_profile(current_profile(store, user_id), values))
+        shown = _to_show(store, user_id, values, details, removed)
+        return shown, texts if details else read_texts, _details_card(store, user_id, values, shown, chat)
+
+    return read
+
+
+def make_remove_detail_handler(store: Store, user_id: int):
+    """ה-× שליד פרט. item: "text.life_notes.0" או "chat.no_buy.1". מה שהוסר לא מוצע שוב באותה שיחה.
+    מחזיר (הפרטים מהתיבות, הפרטים מהצ'אט, מה הוסר, הכרטיס)."""
+    def remove(item, text, chat, removed, *form):
+        source, field, index = ((item or "").split(".") + ["", ""])[:3]
+        pending = {"text": text, "chat": chat}
+        if pending.get(source) is not None and index.isdigit():
+            pending[source], gone = remove_detail(pending[source], field, int(index))
+            removed = [*removed, gone] if gone else removed
+        values = dict(zip(FORM_FIELDS, form))
+        return pending["text"], pending["chat"], removed, _details_card(store, user_id, values, **pending)
+
+    return remove
+
+
+# ---------- הצ'אט שבסוף ההיכרות: השיחה והגבול ב-intake.py, וכאן רק מה שמוצג ----------
+CHAT_FAILED_MSG = "❌ לא הצלחתי לקבל תשובה. ההודעה לא נספרה, ואפשר לנסות שוב."
+CHAT_FULL_MSG = f"הגעת ל-{MAX_CHAT_MESSAGES} הודעות. בדוק את הכרטיס \"כך הבנתי\" ולחץ \"שמור והמשך\"."
+CHAT_CHECK_MSG = "משהו לא מדויק, או שיש עוד מה להוסיף? כתוב בצ'אט."
+CHAT_NOTHING_MSG = "אין משהו חדש להוסיף לפרופיל. אפשר ללחוץ \"שמור והמשך\"."
+
+
+def make_intake_chat_handler(store: Store, user_id: int):
+    """הצ'אט בהיכרות. שום דבר לא נשמר בו: מה שהובן עד עכשיו מופיע בכרטיס "כך הבנתי" אחרי כל תשובה.
+    מחזיר (תיבת הכתיבה, השיחה, תצוגת השיחה, הודעה, הפרטים מהצ'אט או None, הכרטיס)."""
+    def send(message, history, text, removed, *form):
+        message, history = (message or "").strip()[:MAX_FREE_TEXT], history or []
+        if not message:
+            return tuple(NOCHANGE() for _ in range(6))
+        if not messages_left(history):
+            return message, *(NOCHANGE() for _ in range(5))
+        values = dict(zip(FORM_FIELDS, form))
+        asked = [*history, {"role": "user", "content": message}]
+        turn = intake_chat(asked, values, store.load_profile(user_id))
+        if turn is None:
+            return message, history, history, banner_html(CHAT_FAILED_MSG), NOCHANGE(), NOCHANGE()
+        shown = [*asked, {"role": "assistant", "content": turn.reply}]
+        pending = _to_show(store, user_id, values, turn.details, removed)
+        left = messages_left(shown)
+        info = (f"נשארו {left} הודעות" if not turn.done else CHAT_NOTHING_MSG if pending is None
+                else CHAT_CHECK_MSG if left else CHAT_FULL_MSG)
+        # הסתיימה בלי פרטים: השיחה מוצגת אבל נסגרה, וההודעה הבאה פותחת חדשה
+        kept = [] if turn.done and pending is None else shown
+        return "", kept, shown, banner_html(info), pending, _details_card(store, user_id, values, text, pending)
+
+    return send
+
+
+# ---------- "שמור והמשך" ----------
+SAVE_LABEL, CHECKING_LABEL = "שמור והמשך", "בודק..."
+SAVE_ID, REMOVE_ID, MODAL_ID, RISK_LEVEL_ID = "pc-save", "pc-remove", "pc-modal", "pc-risk-level"
+# הכפתור ננעל כבר בדפדפן, לפני התשובה מהשרת, ויחד עם הלחיצה נשלח מזהה הכרטיס שהמשתמש ראה באותו רגע
+START_SAVE_JS = """() => {
+    document.getElementById("%s").disabled = true;
+    return [document.querySelector("[data-shown]")?.dataset.shown ?? ""];
+}""" % SAVE_ID
+
+
+def start_save(shown_token):
+    return gr.update(value=CHECKING_LABEL, interactive=False), shown_token
+
+
+def make_save_handler(store: Store, user_id: int):
+    """שומר את הטופס, ואיתו את הפרטים שנשארו בכרטיס "כך הבנתי": הלחיצה היא האישור שלהם. בלי LLM, ולכן מיידי.
+    shown_token: הכרטיס שהוצג ברגע הלחיצה. פרטים שהגיעו אחריה לא נשמרים, ומחכים לשמירה הבאה.
+    מחזיר (הודעה, פרטים מהתיבות, פרטים מהצ'אט, הכרטיס, השיחה, תצוגת השיחה, הודעת הצ'אט, המצב התעסוקתי, *תצוגות הפרופיל)."""
+    def save(shown_token, text, chat, read_texts, history, *args):
         values = dict(zip((*FORM_FIELDS, "deposit_manual"), args))
         current = store.load_profile(user_id)
         profile, errors = apply_form(current, values)
         if errors:
             panel = form_panel_html(current_profile(store, user_id), values)  # מה שמולא נשאר מוצג
-            return form_errors_html(errors), {}, current, panel, profile_html(current)
+            return form_errors_html(errors), *(NOCHANGE() for _ in range(7)), current, panel, profile_html(current)
+        if shown_token and shown_token == details_token(text, chat):
+            for details in (text, chat):
+                profile = apply_details(profile, details) if details else profile
+            text = chat = None
         store.save_profile(user_id, profile)
         store.mark_reports_in_profile(user_id)  # הסכומים בטופס הם של היום, ולכן הדיווחים עד עכשיו כלולים בהם
         texts = texts_for_llm(values)
-        return banner_html(READING_MSG if texts else FORM_SAVED_MSG), texts, *_profile_views(profile)
+        if texts and texts == read_texts and text is None:
+            store.set_state(user_id, TEXTS_DONE_KEY, texts)
+        talk = history if chat else []
+        return (banner_html(FORM_SAVED_MSG), text, chat, _details_card(store, user_id, values, text, chat), talk, talk, "",
+                form_values(profile)["employment_status"], *_profile_views(profile))
 
     return save
 
 
-def make_details_handler(store: Store, user_id: int):
-    """אחרי השמירה: אם נכתב משהו במילים, קריאה אחת לכל השדות יחד ל-LLM (agent.read_intake_text). שום דבר לא נשמר עדיין.
-    מחזיר (הודעה, "כך הבנתי", הפרטים שממתינים לאישור או None, האם להציג את כפתורי האישור)."""
-    def read(texts):
-        if not texts:
-            return NOCHANGE(), "", None, gr.update(visible=False)
-        profile = store.load_profile(user_id)
-        details = read_intake_text(texts, profile)
-        if details is None:
-            return banner_html(DETAILS_FAILED_MSG), "", None, gr.update(visible=False)
-        shown = details_html(details, details_warnings(profile, details))
-        if details.is_empty() or apply_details(profile, details) == profile:  # אין מה לאשר
-            return banner_html(DETAILS_EMPTY_MSG), shown, None, gr.update(visible=False)
-        return banner_html(DETAILS_WAITING_MSG), shown, details, gr.update(visible=True)
-
-    return read
-
-
-def make_details_decision_handler(store: Store, user_id: int, approved: bool):
-    """"נכון, הוסף לפרופיל" (approved=True) או "לא נכון". רק באישור הפרטים נכנסים לפרופיל.
-    מחזיר (הודעה, "כך הבנתי", ממתין, כפתורים, המצב התעסוקתי בטופס, *תצוגות הפרופיל)."""
-    def decide(pending):
-        profile = store.load_profile(user_id)
-        if pending is not None and approved:
-            profile = apply_details(profile, pending)
-            store.save_profile(user_id, profile)
-        message = DETAILS_APPROVED_MSG if approved else DETAILS_REJECTED_MSG
-        return (banner_html(message), "", None, gr.update(visible=False), form_values(profile)["employment_status"],
-                *_profile_views(profile))
-
-    return decide
-
-
-# ---------- הצ'אט שבסוף ההיכרות: השיחה והגבול ב-intake.py, וכאן רק מה שמוצג ----------
-CHAT_FAILED_MSG = "❌ לא הצלחתי לקבל תשובה. ההודעה לא נספרה, ואפשר לנסות שוב."
-CHAT_FULL_MSG = f"הגעת ל-{MAX_CHAT_MESSAGES} הודעות. אשר את הסיכום, או דחה אותו והתחל שיחה חדשה."
-CHAT_CHECK_MSG = "משהו לא מדויק, או שיש עוד מה להוסיף? כתוב בצ'אט."
-CHAT_NOTHING_MSG = "אין משהו חדש להוסיף לפרופיל. אפשר ללחוץ \"שמור והמשך\"."
-CHAT_APPROVED_MSG = "✅ נוסף לפרופיל. כדי לשמור את התיבות ולעבור הלאה, לחץ \"שמור והמשך\"."
-CHAT_REJECTED_MSG = "לא נשמר כלום. אפשר להתחיל שיחה חדשה."
-CHAT_WAITING_MSG = "✅ הטופס נשמר. נשאר לאשר את הסיכום של הצ'אט, למטה."
-
-
-def _with_box_status(profile: InvestorProfile, values: dict) -> InvestorProfile:
-    """הפרופיל השמור עם המצב התעסוקתי שמסומן עכשיו בטופס, גם אם הטופס עוד לא נשמר. כך אישור הצ'אט לא מוחק סימון."""
-    statuses = values["employment_status"]
-    return profile.model_copy(update={
-        "employment_status": [o for o in EMPLOYMENT_OPTIONS if o in statuses]}) if statuses else profile
-
-
-def make_intake_chat_handler(store: Store, user_id: int):
-    """הצ'אט בהיכרות. שום דבר לא נשמר בו: רק הסיכום, אחרי אישור (make_intake_chat_decision_handler).
-    מחזיר (send, finish). שתיהן מחזירות (תיבת הכתיבה, השיחה, תצוגת השיחה, הודעה, הסיכום, ממתין לאישור, כפתורים)."""
-    def view(history, message, summary="", pending=None, box=""):
-        return box, history, history, banner_html(message), summary, pending, gr.update(visible=pending is not None)
-
-    def reply(history, values, asked, finish, box=""):
-        profile = store.load_profile(user_id)
-        turn = intake_chat(asked, values, profile, finish)
-        if turn is None:
-            return view(history, CHAT_FAILED_MSG, box=box)
-        shown = [*asked, {"role": "assistant", "content": turn.reply}]
-        if not turn.done:
-            return view(shown, f"נשארו {messages_left(shown)} הודעות")
-        base = _with_box_status(profile, values)
-        if apply_details(base, turn.details) == base:
-            _, _, *rest = view(shown, CHAT_NOTHING_MSG)
-            return "", [], *rest  # השיחה מוצגת אבל נסגרה: ההודעה הבאה פותחת חדשה, ו"שמור והמשך" לא מסכם שוב
-        filled, _ = apply_form(profile, values)  # האזהרות לפי התיבות, גם לפני שהטופס נשמר
-        return view(shown, CHAT_CHECK_MSG if messages_left(shown) else CHAT_FULL_MSG,
-                    details_html(turn.details, details_warnings(filled, turn.details)), turn.details)
-
-    def send(text, history, *form):
-        text, history = (text or "").strip()[:MAX_FREE_TEXT], history or []
-        if not text:
-            return tuple(NOCHANGE() for _ in range(7))
-        if not messages_left(history):  # הסיכום האחרון ממתין לאישור
-            return text, *(NOCHANGE() for _ in range(6))
-        return reply(history, dict(zip(FORM_FIELDS, form)), [*history, {"role": "user", "content": text}], False, text)
-
-    def finish(history, pending, *form):
-        if not history or pending is not None:
-            return tuple(NOCHANGE() for _ in range(7))
-        return reply(history, dict(zip(FORM_FIELDS, form)), history, True)
-
-    return send, finish
-
-
-def make_intake_chat_decision_handler(store: Store, user_id: int, approved: bool):
-    """אישור או דחייה של סיכום הצ'אט. רק באישור הפרטים והמגבלות נכנסים לפרופיל. בשני המקרים
-    השיחה נסגרת. לתיקון כותבים בצ'אט במקום לדחות. מחזיר (הודעת הטופס, *תצוגת הצ'אט בלי תיבת הכתיבה, המצב התעסוקתי בטופס, *תצוגות הפרופיל)."""
-    def decide(pending, *form):
-        profile = store.load_profile(user_id)
-        statuses = NOCHANGE()
-        if approved and pending is not None:
-            profile = apply_details(_with_box_status(profile, dict(zip(FORM_FIELDS, form))), pending)
-            store.save_profile(user_id, profile)
-            statuses = form_values(profile)["employment_status"]
-        message = CHAT_APPROVED_MSG if approved else CHAT_REJECTED_MSG
-        return ("", [], [], banner_html(message), "", None, gr.update(visible=False), statuses,
-                *_profile_views(profile))
-
-    return decide
-
-
-def make_chat_on_save_handler(store: Store, user_id: int):
-    """"שמור והמשך" כששיחה פתוחה: מסכם אותה, כדי שמה שנכתב בה לא יישכח. לא רץ אם הטופס לא נשמר.
-    מחזיר (הודעת הטופס, *תצוגת הצ'אט)."""
-    _, finish = make_intake_chat_handler(store, user_id)
-
-    def run(status_html, history, pending, *form):
-        saved = status_html in [banner_html(m) for m in (FORM_SAVED_MSG, DETAILS_EMPTY_MSG, DETAILS_WAITING_MSG)]
-        if not saved or not history:
-            return tuple(NOCHANGE() for _ in range(8))
-        if pending is not None:
-            return banner_html(CHAT_WAITING_MSG), *(NOCHANGE() for _ in range(7))
-        out = finish(history, pending, *form)
-        failed = out[3] == banner_html(CHAT_FAILED_MSG)
-        waiting = out[5] is not None
-        return (banner_html(CHAT_WAITING_MSG) if waiting else out[3] if failed else NOCHANGE()), *out
-
-    return run
-
-
-# ---------- "נקודה למחשבה": הבדיקה ב-risk_fit.py, וכאן רק מתי היא מוצגת ----------
-# כל ההודעות שאחרי שמירה תקינה. READING_MSG נשארת רק אם הקריאה של הטקסט קרסה
-FORM_IS_SAVED = (FORM_SAVED_MSG, READING_MSG, DETAILS_WAITING_MSG, DETAILS_FAILED_MSG, DETAILS_EMPTY_MSG,
-                 DETAILS_APPROVED_MSG, CHAT_FAILED_MSG, CHAT_WAITING_MSG)
-NO_RISK_NOTE = (gr.update(visible=False), "", None)
-RISK_NOTE_ID, RISK_LEVEL_ID, WAITING_ID = "pc-risk-note", "pc-risk-level", "pc-waiting"
-WAITING_DETAILS = "נשאר לאשר בלשונית \"היכרות\" את מה שהבנתי מהטקסט שכתבת. עד אז הפרטים לא בפרופיל."
-WAITING_CHAT = "נשאר לאשר בלשונית \"היכרות\" את הסיכום של הצ'אט. עד אז הוא לא בפרופיל."
-WAITING_FAILED = "הטופס נשמר, אבל לא הצלחתי לקרוא את מה שכתבת במילים. אפשר לנסות שוב בלשונית \"היכרות\"."
-
-
 def form_is_saved(status_html: str) -> bool:
-    return status_html in [banner_html(m) for m in FORM_IS_SAVED]
+    return status_html == banner_html(FORM_SAVED_MSG)
 
 
-def make_risk_note_handler(store: Store, user_id: int):
-    """אחרי כל שמירה תקינה, גם כשיש פרטים שממתינים לאישור. מחזיר (הכרטיס, התוכן, מזהה הנתונים שההערה עליהם או None)."""
+NO_NOTES = (gr.update(visible=False), "", None)
+
+
+def make_save_notes_handler(store: Store, user_id: int):
+    """אחרי כל שמירה תקינה: האם יש הערה לחלון. מחזיר (החלון, התוכן, מה לסמן אם נשארים עם הבחירה, או None)."""
     def check(status_html):
         if not form_is_saved(status_html):
-            return NO_RISK_NOTE
+            return NO_NOTES
         profile = current_profile(store, user_id)
-        note = risk_fit_note(profile, build_proposal(profile), store, user_id, check_risk_choice)
-        return (gr.update(visible=True), risk_fit_html(note), data_hash(profile)) if note else NO_RISK_NOTE
+        notes = save_notes(profile, build_proposal(profile), store, user_id, check_risk_choice)
+        return (gr.update(visible=True), save_notes_html(notes), notes.keys) if notes else NO_NOTES
 
     return check
 
 
-def next_tab(status_html: str, risk_note):
-    """אחרי שמירה תקינה יש רק שתי אפשרויות: יש הערה, ונשארים מולה. אין הערה (מכל סיבה), ועוברים ל"מצב והצעה"."""
-    return gr.Tabs(selected="picture") if form_is_saved(status_html) and risk_note is None else NOCHANGE()
+def next_tab(status_html: str, notes):
+    """אחרי שמירה תקינה יש רק שתי אפשרויות: חלון עם הערה, או (מכל סיבה אחרת) מעבר ל"מצב והצעה"."""
+    return gr.Tabs(selected="picture") if form_is_saved(status_html) and notes is None else NOCHANGE()
 
 
-def waiting_notice(status_html: str, pending_details, pending_chat) -> str:
-    """מה נשאר פתוח ב"היכרות", לתצוגה ב"מצב והצעה": המעבר לא מחכה לאישור, אבל גם לא מסתיר אותו."""
-    failed = status_html in [banner_html(m) for m in (READING_MSG, DETAILS_FAILED_MSG, CHAT_FAILED_MSG)]
-    return waiting_html(WAITING_DETAILS if pending_details is not None else WAITING_CHAT if pending_chat is not None
-                        else WAITING_FAILED if failed else "")
-
-
-def make_keep_risk_handler(store: Store, user_id: int):
+def make_keep_choice_handler(store: Store, user_id: int):
     """"נשאר עם הבחירה שלי": נשמר, ולא מוצג שוב על אותם נתונים."""
-    def keep(key):
-        if key:
-            keep_choice(store, user_id, key)
-        return NO_RISK_NOTE
+    def keep(keys):
+        for name, key in (keys or {}).items():
+            keep_choice(store, user_id, key, name)
+        return NO_NOTES
 
     return keep
+
+
+def make_read_after_save_handler(store: Store, user_id: int):
+    """אחרי המעבר: טקסט שעוד לא נקרא (למשל כשלחצו מיד אחרי ההקלדה) נקרא עכשיו. המעבר לא מחכה לו."""
+    read = make_read_text_handler(store, user_id)
+
+    def run(status_html, *args):
+        return read(*args) if form_is_saved(status_html) else tuple(NOCHANGE() for _ in range(3))
+
+    return run
+
+
+WAITING_DETAILS = ("מצאתי פרטים במה שכתבת, והם מחכים בכרטיס \"כך הבנתי\" בלשונית \"היכרות\". "
+                   "הם ייכנסו לפרופיל רק אם תלחץ שם שוב \"שמור והמשך\".")
+WAITING_FAILED = "הטופס נשמר, אבל לא הצלחתי לקרוא את מה שכתבת במילים. אפשר ללחוץ שוב \"שמור והמשך\" בלשונית \"היכרות\"."
+
+
+def waiting_notice(status_html: str, text, chat, read_texts, *form) -> str:
+    """מה נשאר פתוח ב"היכרות", לתצוגה ב"מצב והצעה": המעבר לא מחכה לזה, אבל גם לא מסתיר."""
+    if not form_is_saved(status_html):
+        return ""
+    texts = texts_for_llm(dict(zip(FORM_FIELDS, form)))
+    return waiting_html(WAITING_DETAILS if text or chat else WAITING_FAILED if texts and texts != read_texts else "")
+
+
+# אחרי השמירה: פוקוס בחלון, או גלילה לשגיאות, או לתחילת "מצב והצעה" (הכפתור בתחתית דף אחר)
+AFTER_SAVE_JS = """() => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const modal = document.getElementById("%s"), errors = document.getElementById("pc-form-errors");
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (modal?.getClientRects().length) {
+        modal.setAttribute("role", "dialog");
+        modal.setAttribute("aria-modal", "true");
+        modal.setAttribute("aria-labelledby", "pc-modal-title");
+        modal.querySelector("button").focus();
+    } else if (errors?.getClientRects().length) {
+        errors.scrollIntoView({behavior: calm ? "auto" : "smooth", block: "center"});
+    } else window.scrollTo(0, 0);
+}))""" % MODAL_ID
+# Esc = "אני רוצה לשנות". Tab נשאר בתוך החלון. ה-× של הכרטיס הוא HTML, ולכן הוא מפעיל כפתור נסתר
+WATCH_PAGE_JS = """() => {
+    document.addEventListener("keydown", (e) => {
+        const modal = document.getElementById("%s");
+        if (!modal?.getClientRects().length) return;
+        const buttons = [...modal.querySelectorAll("button")];
+        if (e.key === "Escape") { e.preventDefault(); buttons.at(-1).click(); }
+        if (e.key === "Tab") {
+            e.preventDefault();
+            const step = e.shiftKey ? -1 : 1;
+            buttons[(buttons.indexOf(document.activeElement) + step + buttons.length) %% buttons.length].focus();
+        }
+    });
+    document.addEventListener("click", (e) => {
+        const item = e.target.closest?.("[data-remove]");
+        if (!item) return;
+        window.pcRemove = item.dataset.remove;
+        document.getElementById("%s").click();
+    });
+}""" % (MODAL_ID, REMOVE_ID)
+REMOVE_JS = "(_, ...rest) => [window.pcRemove, ...rest]"
+# לאן חוזרים נקרא לפני שהחלון נסגר, ורק אחרי הסגירה גוללים ומעבירים פוקוס
+REMEMBER_BACK_JS = """() => { window.pcBack = document.querySelector("#%s [data-back]")?.dataset.back; return []; }""" % MODAL_ID
+GO_BACK_JS = """() => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const target = document.getElementById(window.pcBack);
+    target?.scrollIntoView({behavior: calm ? "auto" : "smooth", block: "start"});
+    (target?.querySelector("input:checked") ?? target?.querySelector("input"))?.focus({preventScroll: true});
+}))"""
 
 
 # ---------- איפוס ----------
@@ -433,7 +454,7 @@ def make_proposal_handler(store: Store, user_id: int):
 
 # ---------- התאמות מוצעות (adjustments.py): ה-LLM מציע, הקוד מחליט, המשתמש מאשר ----------
 APPROVED_MSG = "✅ אישרת את ההצעה המותאמת. מעכשיו הדוח החודשי והסוכן משתמשים בה."
-REJECTED_MSG = "ההצעה הבסיסית בתוקף. ההתאמה לא נשמרה."
+REJECTED_MSG = "ההצעה הבסיסית בתוקף, בלי ההתאמה."
 NOTHING_PENDING_MSG = "❌ אין התאמה שממתינה לאישור. לחץ קודם על \"קבל הצעה\"."
 
 
@@ -444,10 +465,8 @@ def _adjustment_view(store: Store, user_id: int, pending):
 
 def make_adjustments_handler(store: Store, user_id: int):
     """אחרי "קבל הצעה": הצעת התאמה (propose_adjustment, קריאה אחת ל-LLM) לצד ההצעה הבסיסית.
-    מחזיר (HTML, ההתאמה שממתינה לאישור או None). השכבה כבויה: ריק, בלי קריאה ל-LLM."""
+    מחזיר (HTML, ההתאמה שממתינה לאישור או None). השכבה כבויה: ההסבר על ההצעה הבסיסית, בלי קריאה ל-LLM."""
     def suggest():
-        if not adjustments_enabled():
-            return "", None
         profile = current_profile(store, user_id)
         pending = propose_adjustment(profile, build_proposal(profile), suggest_proposal_adjustments)
         return adjustments_html(_adjustment_view(store, user_id, pending)), pending
@@ -701,7 +720,7 @@ def build_intake_form(profile: InvestorProfile) -> dict:
         fields["unknown_fields"] = gr.Dropdown(
             [(PROFILE_FIELD_LABELS[f], f) for f in UNKNOWN_ALLOWED], multiselect=True, value=v["unknown_fields"],
             label="מה אני לא יודע/ת", info="אין לך? כתוב 0 בתיבה. לא יודע/ת כמה? השאר ריק ובחר כאן.")
-    with gr.Column(elem_classes="pc-panel"):
+    with gr.Column(elem_classes="pc-panel", elem_id=RISK_LEVEL_ID):  # היעד, האופק ורמת הסיכון יחד
         gr.HTML('<h3 class="pc-form-title">לאן רוצים להגיע</h3>')
         with gr.Row():
             fields["investment_goal"] = gr.Dropdown(
@@ -709,7 +728,6 @@ def build_intake_form(profile: InvestorProfile) -> dict:
                 allow_custom_value=True, value=v["investment_goal"])
             number("investment_horizon_years", "בעוד כמה שנים תצטרך את הכסף")
         fields["recommended_risk_level"] = gr.Radio(RISK_CHOICES, label="רמת סיכון", elem_classes="pc-stack",
-                                                    elem_id=RISK_LEVEL_ID,
                                                     value=v["recommended_risk_level"])
     return fields
 
@@ -738,15 +756,9 @@ def build_demo(store: Store, user_id: int):
                 with gr.Row(equal_height=False):
                     with gr.Column(scale=5):
                         form = build_intake_form(current_profile(store, user_id))
-                        with gr.Column(visible=False, elem_id=RISK_NOTE_ID) as risk_card:
-                            risk_display = gr.HTML("")
-                            risk_note = gr.State(None)  # מזהה הנתונים שההערה עליהם. None = אין הערה
-                            with gr.Row():
-                                risk_keep_btn = gr.Button("אני מבין, נשאר עם הבחירה שלי", variant="primary")
-                                risk_change_btn = gr.Button("אני רוצה לשנות", variant="secondary")
                         with gr.Column(elem_classes="pc-panel"):
                             gr.HTML('<h3 class="pc-form-title">צ\'אט (כללי, מגבלות, דברים נוספים)</h3>'
-                                    f'<div class="pc-empty">לא חובה. עד {MAX_CHAT_MESSAGES} הודעות, ובסוף סיכום לאישור שלך.</div>')
+                                    f'<div class="pc-empty">לא חובה. עד {MAX_CHAT_MESSAGES} הודעות. מה שאבין יופיע בכרטיס שמתחת, לפני השמירה.</div>')
                             intake_history, chat_pending = gr.State([]), gr.State(None)
                             intake_chatbot = gr.Chatbot(**supported(
                                 gr.Chatbot, label="צ'אט היכרות", show_label=False, height=320, rtl=True,
@@ -757,19 +769,15 @@ def build_demo(store: Store, user_id: int):
                                     show_label=False, container=False, scale=6, lines=1, max_lines=4,
                                     max_length=MAX_FREE_TEXT, rtl=True))
                                 intake_send_btn = gr.Button("שלח", variant="primary", scale=1)
-                            intake_done_btn = gr.Button("סיימתי, סכם", size="sm", variant="secondary")
-                            chat_info, chat_summary = gr.HTML(""), gr.HTML("")
-                            with gr.Row(visible=False) as chat_buttons:
-                                chat_ok_btn = gr.Button("נכון, הוסף לפרופיל", variant="primary")
-                                chat_no_btn = gr.Button("לא נכון, אל תוסיף", variant="secondary")
-                    with gr.Column(scale=3, elem_classes="pc-side"):
-                        form_save_btn = gr.Button("שמור והמשך", variant="primary")
+                            chat_info = gr.HTML("")
+                        pending_text, read_texts, removed = gr.State(None), gr.State(None), gr.State([])
+                        details_card = gr.HTML("")
+                        remove_item = gr.Textbox(visible=False)  # מתמלא רק ב-REMOVE_JS
+                        remove_btn = gr.Button("הסר פרט", visible="hidden", elem_id=REMOVE_ID)
                         form_status = gr.HTML("")
-                        details_display = gr.HTML("")
-                        pending_texts, pending_details = gr.State({}), gr.State(None)
-                        with gr.Row(visible=False) as details_buttons:
-                            details_ok_btn = gr.Button("נכון, הוסף לפרופיל", variant="primary")
-                            details_no_btn = gr.Button("לא נכון, אל תוסיף", variant="secondary")
+                        shown_token, shown_at_save = gr.Textbox(visible=False), gr.State("")  # מתמלא רק ב-START_SAVE_JS
+                        save_btn = gr.Button(SAVE_LABEL, variant="primary", elem_id=SAVE_ID)
+                    with gr.Column(scale=3, elem_classes="pc-side"):
                         reset_btn = gr.Button("איפוס הכול", size="sm", variant="secondary")
                         with gr.Column(visible=False) as reset_confirm:
                             gr.HTML(banner_html(RESET_QUESTION))
@@ -786,10 +794,9 @@ def build_demo(store: Store, user_id: int):
                 picture_display = gr.HTML(picture_now)
                 proposal_btn = gr.Button("קבל הצעה", variant="primary")
                 proposal_display = gr.HTML("", elem_id=PROPOSAL_ID)
-                # התאמות מוצעות: מוצגות לצד ההצעה הבסיסית, ונכנסות לתוקף רק באישור. הדגל כבוי: לא מוצגות בכלל
-                adjustments_on = adjustments_enabled()
+                # התאמות מוצעות: מוצגות אחרי ההצעה הבסיסית, ונכנסות לתוקף רק באישור. הדגל כבוי: רק ההסבר, בלי כפתורים
                 pending_adjustment = gr.State(None)
-                adjustment_display = gr.HTML("", visible=adjustments_on)
+                adjustment_display = gr.HTML("")
                 with gr.Row(visible=False) as adjustment_buttons:
                     approve_btn = gr.Button("אשר את ההצעה המותאמת", variant="primary")
                     reject_btn = gr.Button("השאר את ההצעה הבסיסית", variant="secondary")
@@ -854,11 +861,19 @@ def build_demo(store: Store, user_id: int):
                     with gr.Column(scale=3, elem_classes="pc-side"):
                         profile_display = gr.HTML(profile_html(initial_profile))
 
+        # החלון שאחרי "שמור והמשך", מחוץ ללשוניות
+        save_keys = gr.State(None)  # מה לסמן אם נשארים עם הבחירה. None = אין חלון
+        with gr.Column(visible=False, elem_id=MODAL_ID) as modal:
+            with gr.Column(elem_classes="pc-modal-card"):
+                modal_text = gr.HTML("")
+                keep_btn = gr.Button("אני מבין, נשאר עם הבחירה שלי", variant="primary")
+                change_btn = gr.Button("אני רוצה לשנות", variant="secondary")
+
         # --- חיווט ---
         form_inputs = [form[f] for f in FORM_FIELDS]
         refreshed = [picture_display, history_display]
         profile_views = [profile_state, intake_panel, profile_display]
-        chat_views = [intake_msg, intake_history, intake_chatbot, chat_info, chat_summary, chat_pending, chat_buttons]
+        chat_views = [intake_msg, intake_history, intake_chatbot, chat_info, chat_pending, details_card]
         form["marital_status"].change(fn=lambda status: (gr.update(visible=status in PARTNERED_STATUSES),
                                                          gr.update(visible=status in CHILDREN_STATUSES)),
                                       inputs=form["marital_status"],
@@ -878,43 +893,39 @@ def build_demo(store: Store, user_id: int):
                                        outputs=[deposit_manual, *live_views], trigger_mode="always_last", **one_queue)
         form["deposit_auto_btn"].click(fn=reset_deposit, inputs=form_inputs,
                                        outputs=[deposit_manual, form["unknown_fields"], *live_views], **one_queue)
-        risk_views = [risk_card, risk_display, risk_note]
-        risk_event = dict(fn=make_risk_note_handler(store, user_id), inputs=form_status,
-                          outputs=risk_views)
-        show_risk_note = dict(fn=None, js=scroll_to_js(RISK_NOTE_ID))  # כרטיס מוסתר: לא גולל
-        next_event = dict(fn=next_tab, inputs=[form_status, risk_note], outputs=tabs)
-        waiting_event = dict(fn=waiting_notice, inputs=[form_status, pending_details, chat_pending],
-                             outputs=waiting_display)
-        show_waiting = dict(fn=None, js=scroll_to_js(WAITING_ID))  # אין תזכורת, או לשונית אחרת: לא גולל
-        # קודם שמירה מיידית בקוד, ורק אחריה (אם נכתב משהו במילים, או שהצ'אט פתוח) הקריאה ל-LLM
-        form_save_btn.click(fn=make_form_handler(store, user_id), inputs=[*form_inputs, deposit_manual],
-                            outputs=[form_status, pending_texts, *profile_views], **form_queue).then(
-            fn=make_details_handler(store, user_id), inputs=pending_texts,
-            outputs=[form_status, details_display, pending_details, details_buttons]).then(
-            fn=make_chat_on_save_handler(store, user_id),
-            inputs=[form_status, intake_history, chat_pending, *form_inputs], outputs=[form_status, *chat_views]).then(
-            fn=refresh, inputs=None, outputs=refreshed).then(**waiting_event).then(
-            **risk_event).then(**next_event).then(**show_risk_note).then(**show_waiting)
-        for button, approved in ((details_ok_btn, True), (details_no_btn, False)):
-            button.click(fn=make_details_decision_handler(store, user_id, approved), inputs=pending_details,
-                         outputs=[form_status, details_display, pending_details, details_buttons,
-                                  form["employment_status"], *profile_views]).then(**form_event).then(
-                fn=refresh, inputs=None, outputs=refreshed).then(**waiting_event).then(
-                **risk_event).then(**next_event).then(**show_risk_note).then(**show_waiting)
-        risk_keep_btn.click(fn=make_keep_risk_handler(store, user_id), inputs=risk_note, outputs=risk_views).then(
-            fn=lambda: gr.Tabs(selected="picture"), inputs=None, outputs=tabs).then(**show_waiting)
-        risk_change_btn.click(fn=lambda: NO_RISK_NOTE, inputs=None, outputs=risk_views).then(
-            fn=None, js=scroll_to_js(RISK_LEVEL_ID))
-        send_message, finish_chat = make_intake_chat_handler(store, user_id)
+        # הטקסט החופשי נקרא כשיוצאים מהתיבה, כדי שהכרטיס "כך הבנתי" יהיה מולך לפני השמירה
+        text_state = [read_texts, pending_text, chat_pending, removed, *form_inputs]
+        text_views = [pending_text, read_texts, details_card]
+        read_queue = dict(concurrency_id="read_text", concurrency_limit=1)
+        gr.on([form["life_stage_text"].blur, form["investment_goal"].blur], fn=make_read_text_handler(store, user_id),
+              inputs=text_state, outputs=text_views, show_progress="hidden", **read_queue)
+        remove_btn.click(fn=make_remove_detail_handler(store, user_id), js=REMOVE_JS,
+                         inputs=[remove_item, pending_text, chat_pending, removed, *form_inputs],
+                         outputs=[pending_text, chat_pending, removed, details_card])
         for event in (intake_send_btn.click, intake_msg.submit):
-            event(fn=send_message, inputs=[intake_msg, intake_history, *form_inputs], outputs=chat_views)
-        intake_done_btn.click(fn=finish_chat, inputs=[intake_history, chat_pending, *form_inputs], outputs=chat_views)
-        for button, approved in ((chat_ok_btn, True), (chat_no_btn, False)):
-            button.click(fn=make_intake_chat_decision_handler(store, user_id, approved),
-                         inputs=[chat_pending, *form_inputs],
-                         outputs=[form_status, *chat_views[1:], form["employment_status"], *profile_views]).then(
-                **form_event).then(
-                fn=refresh, inputs=None, outputs=refreshed).then(**waiting_event)
+            event(fn=make_intake_chat_handler(store, user_id),
+                  inputs=[intake_msg, intake_history, pending_text, removed, *form_inputs], outputs=chat_views)
+        # שמירה מיידית בקוד -> הבדיקה (היחידה שמחכים לה) -> חלון או מעבר -> הכפתור נפתח. רק אחרי זה קוראים טקסט שעוד לא נקרא
+        modal_views = [modal, modal_text, save_keys]
+        save_btn.click(fn=start_save, js=START_SAVE_JS, inputs=shown_token, outputs=[save_btn, shown_at_save],
+                       queue=False).then(
+            fn=make_save_handler(store, user_id),
+            inputs=[shown_at_save, pending_text, chat_pending, read_texts, intake_history, *form_inputs, deposit_manual],
+            outputs=[form_status, pending_text, chat_pending, details_card, intake_history, intake_chatbot, chat_info,
+                     form["employment_status"], *profile_views], **form_queue).then(
+            fn=refresh, inputs=None, outputs=refreshed).then(
+            fn=make_save_notes_handler(store, user_id), inputs=form_status, outputs=modal_views).then(
+            fn=next_tab, inputs=[form_status, save_keys], outputs=tabs).then(
+            fn=lambda: gr.update(value=SAVE_LABEL, interactive=True), inputs=None, outputs=save_btn).then(
+            fn=None, js=AFTER_SAVE_JS).then(
+            fn=make_read_after_save_handler(store, user_id), inputs=[form_status, *text_state], outputs=text_views,
+            show_progress="hidden", **read_queue).then(
+            fn=waiting_notice, inputs=[form_status, pending_text, chat_pending, read_texts, *form_inputs],
+            outputs=waiting_display)
+        keep_btn.click(fn=make_keep_choice_handler(store, user_id), inputs=save_keys, outputs=modal_views).then(
+            fn=lambda: gr.Tabs(selected="picture"), inputs=None, outputs=tabs).then(fn=None, js=SCROLL_TOP_JS)
+        change_btn.click(fn=lambda: NO_NOTES, js=REMEMBER_BACK_JS, inputs=None, outputs=modal_views).then(
+            fn=None, js=GO_BACK_JS)
         reset_btn.click(fn=lambda: gr.update(visible=True), inputs=None, outputs=reset_confirm)
         reset_no_btn.click(fn=lambda: gr.update(visible=False), inputs=None, outputs=reset_confirm)
         # אחרי המחיקה הדף נטען מחדש, וכך כל המסכים (כולל השיחות) מתחילים ריקים
@@ -930,17 +941,16 @@ def build_demo(store: Store, user_id: int):
             fn=None, js=SCROLL_TOP_JS)
         ask_btn.click(fn=lambda: (gr.Tabs(selected="chat"), ASK_ABOUT_MONTH), inputs=None,
                       outputs=[tabs, msg_input]).then(fn=None, js=SCROLL_TOP_JS)
-        if adjustments_on:
-            # קודם ההצעה הבסיסית (מיד, בלי LLM), ואז ההתאמה המוצעת לצידה
-            adjustment_views = [adjustment_display, pending_adjustment]
-            for event in (
-                proposal_click.then(fn=make_adjustments_handler(store, user_id), inputs=None, outputs=adjustment_views),
-                approve_btn.click(fn=make_approve_handler(store, user_id), inputs=pending_adjustment,
-                                  outputs=adjustment_views),
-                reject_btn.click(fn=make_reject_handler(store, user_id), inputs=pending_adjustment,
-                                 outputs=adjustment_views)):
-                event.then(fn=make_adjustment_buttons_handler(store, user_id), inputs=pending_adjustment,
-                           outputs=[adjustment_buttons, approve_btn])
+        # קודם ההצעה הבסיסית (מיד, בלי LLM), ואז ההתאמה המוצעת לצידה
+        adjustment_views = [adjustment_display, pending_adjustment]
+        for event in (
+            proposal_click.then(fn=make_adjustments_handler(store, user_id), inputs=None, outputs=adjustment_views),
+            approve_btn.click(fn=make_approve_handler(store, user_id), inputs=pending_adjustment,
+                              outputs=adjustment_views),
+            reject_btn.click(fn=make_reject_handler(store, user_id), inputs=pending_adjustment,
+                             outputs=adjustment_views)):
+            event.then(fn=make_adjustment_buttons_handler(store, user_id), inputs=pending_adjustment,
+                       outputs=[adjustment_buttons, approve_btn])
         monthly_defaults = make_monthly_defaults_handler(store, user_id)
         defaults_outputs = [amount_mode_in, amount_in, partner_net_in, partner_pension_in, partner_study_in,
                             partner_slip_in]
@@ -965,6 +975,7 @@ def build_demo(store: Store, user_id: int):
             fn=refresh, inputs=None, outputs=refreshed)
         demo.load(fn=None, js=REPLACE_ZERO_JS)
         demo.load(fn=None, js=WATCH_DEPOSIT_JS)
+        demo.load(fn=None, js=WATCH_PAGE_JS)
         demo.load(fn=refresh_period, inputs=None, outputs=[period_in, period_default])
         slip_months = dict(fn=make_slip_months_handler(store, user_id),
                            inputs=[period_in, slip_period, partner_slip_period], outputs=[slip_note, partner_slip_note])

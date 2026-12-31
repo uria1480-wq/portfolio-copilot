@@ -8,7 +8,7 @@ from portfolio_copilot.monthly import allocate_monthly, amount_from_percent_of_n
 from portfolio_copilot.proposal import build_proposal
 from portfolio_copilot.restrictions import (ASSET_CLASSES, ASSET_GROUPS, MAX_RESTRICTION_LENGTH, add_no_buy,
                                             classes_blocked_by, restriction_name, restriction_target, restriction_text)
-from portfolio_copilot.schemas import (EMPLOYMENT_OPTIONS, LIFE_STAGES, MARITAL_OPTIONS, MAX_CHILDREN,
+from portfolio_copilot.schemas import (DEBT_PAYMENTS_TEXT, EMPLOYMENT_OPTIONS, EXPENSES_TEXT, LIFE_STAGES, MARITAL_OPTIONS, MAX_CHILDREN,
                                        MAX_LIFE_NOTE_LENGTH, MAX_LIFE_NOTES, NONE_ALLOWED, RISK_LEVELS, UNKNOWN_ALLOWED, InvestorProfile,
                                        apply_life_note, apply_profile_update)
 from portfolio_copilot.situation import with_reports
@@ -23,7 +23,8 @@ PROFILE_TOOL_SPECS = [
                 "מה נדחה ולמה (rejected), מה עוד חסר (missing) ואת השדה הבא לשאול עליו (next_field). "
                 "שלח רק שדות שהמשתמש אמר במפורש. risk_confirmed=true רק אם המשתמש אישר במפורש את רמת הסיכון. "
                 "אם המשתמש אמר שהוא לא יודע, שלח את שם השדה ב-unknown_fields. אם אמר שאין לו, שלח אותו ב-none_fields. "
-                "אל תמציא מספר או 0 בעצמך. הכנסת בן/בת הזוג נשאלת רק אם marital_status הוא נשוי. "
+                "אל תמציא מספר או 0 בעצמך. אם המשתמש אמר סכום אחד להוצאות ולהחזרי הלוואות יחד, אל תשלח אותו: "
+                "שאל קודם איך הוא מתחלק. הכנסת בן/בת הזוג נשאלת רק אם marital_status הוא נשוי. "
                 "מספר ילדים (children_count) נשאל רק אם marital_status אינו רווק. "
                 "אם המשתמש אמר שבן/בת הזוג לא עובד/ת או בלי הכנסה, שלח spouse_monthly_net_income ב-none_fields. "
                 "אם המשתמש נקב בשנת יעד (למשל 2029), שלח target_year ולא investment_horizon_years: הקוד מחשב את האופק "
@@ -59,9 +60,9 @@ PROFILE_TOOL_SPECS = [
                                        "הרשימה מחליפה את הקודמת, ולכן שלח גם מצבים קיימים שעדיין נכונים",
                     },
                     "monthly_net_income": {"type": "number", "description": "הכנסה נטו חודשית בשקלים, לא שלילית"},
-                    "monthly_expenses": {"type": "number", "description": "הוצאות חודשיות בשקלים, לא שליליות"},
+                    "monthly_expenses": {"type": "number", "description": f"{EXPENSES_TEXT}, בשקלים, לא שליליות"},
                     "liquid_savings": {"type": "number", "description": "כסף נזיל וחסכונות בבנק בשקלים, לא שלילי"},
-                    "monthly_debt_payments": {"type": "number", "description": "החזרי הלוואות או משכנתא בחודש, לא שליליים"},
+                    "monthly_debt_payments": {"type": "number", "description": f"{DEBT_PAYMENTS_TEXT}, בשקלים, לא שליליים"},
                     "pension_balance": {"type": "number", "description": "יתרה בקרן הפנסיה, לא שלילית"},
                     "study_fund_balance": {"type": "number", "description": "יתרה בקרן ההשתלמות, לא שלילית"},
                     "other_assets": {"type": "number", "description": "שווי נכסים אחרים, לא שלילי"},

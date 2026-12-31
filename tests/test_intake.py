@@ -1,6 +1,7 @@
 """טופס ההיכרות (intake.py): שמירה בקוד, כמה מצבי תעסוקה יחד, חילוץ מהטקסט החופשי עם מודל מזויף, ואישור."""
 import json
 import os
+import re
 from datetime import date
 
 import pytest
@@ -16,12 +17,13 @@ from portfolio_copilot import agent
 from portfolio_copilot import app as appmod
 from portfolio_copilot.agent_tools import run_profile_tool
 from portfolio_copilot.db import Store
-from portfolio_copilot.intake import (FORM_FIELDS, IntakeDetails, amounts_in_text, apply_details, apply_form,
-                                      details_messages, details_warnings, extract_details, form_values, texts_for_llm,
+from portfolio_copilot.intake import (DEPOSIT_ABOVE_SURPLUS, FORM_FIELDS, IntakeDetails, amounts_in_text, apply_details,
+                                      apply_form, deposit_field, deposit_is_manual, suggested_monthly_deposit,
+                                      details_messages, details_warnings, extract_details, form_values, preview_profile, texts_for_llm,
                                       years_in_text)
 from portfolio_copilot.proposal import emergency_target_months
 from portfolio_copilot.proposal import build_proposal
-from portfolio_copilot.schemas import InvestorProfile
+from portfolio_copilot.schemas import InvestorProfile, apply_profile_update
 
 THREE = ["שכיר/ה", "עצמאי/ת", "סטודנט/ית"]
 FORM = dict(age=25, life_stage_text=None, marital_status="רווק", children_count=None, spouse_monthly_net_income=None, employment_status=["סטודנט/ית", "שכיר/ה"],
@@ -298,3 +300,261 @@ def test_empty_number_box_is_not_turned_into_zero():
     assert filled(liquid_savings="20,000").liquid_savings == 20000
     _, errors = apply_form(InvestorProfile(), {**FORM, "liquid_savings": "", "age": "-5", "other_assets": "הרבה"})
     assert set(errors) == {"liquid_savings", "age", "other_assets"}
+
+
+# ---------- ברירת המחדל ל"כמה אפשר להשקיע כל חודש" ----------
+def money(net="10,000", expenses="6,000", debts="0", status="רווק", spouse=None, deposit=None, unknown=()):
+    return dict(monthly_net_income=net, monthly_expenses=expenses, monthly_debt_payments=debts, marital_status=status,
+                spouse_monthly_net_income=spouse, monthly_deposit=deposit, unknown_fields=list(unknown))
+
+
+def deposit_args(**kw):
+    values = money(**kw)
+    return [values.get(f) for f in FORM_FIELDS]
+
+
+def live():
+    return appmod.make_live_form_handlers(*new_store())
+
+
+def refresh_deposit(*args):
+    return live()[0](*args)[:-1]  # בלי כרטיס הסיכום
+
+
+def edit_deposit(*args):
+    return live()[1](*args)[:-1]
+
+
+def reset_deposit(*args):
+    return live()[2](*args)[:-1]
+
+
+@pytest.mark.parametrize("form, value, explanation", [
+    ({}, 4000, "הכנסות פחות הוצאות והחזרי הלוואות: ₪4,000. אפשר לשנות."),
+    ({"debts": "1,500"}, 2500, "הכנסות פחות הוצאות והחזרי הלוואות: ₪2,500. אפשר לשנות."),
+    ({"status": "נשוי", "spouse": "8,000", "debts": "1,500"}, 10500, "הכנסות פחות הוצאות והחזרי הלוואות: ₪10,500. אפשר לשנות."),
+    ({"status": "נשוי", "spouse": "0"}, 4000, "הכנסות פחות הוצאות והחזרי הלוואות: ₪4,000. אפשר לשנות."),
+    ({"status": "נשוי"}, 4000, "הכנסות פחות הוצאות והחזרי הלוואות: ₪4,000 (בלי הכנסת בן/בת הזוג). אפשר לשנות."),
+    ({"status": "גרוש", "spouse": "8,000"}, 4000, "הכנסות פחות הוצאות והחזרי הלוואות: ₪4,000. אפשר לשנות."),  # תיבה מוסתרת
+    ({"expenses": "9,000", "debts": "3,000"}, 0, "הכנסות פחות הוצאות והחזרי הלוואות: ₪0. אפשר לשנות."),
+    ({"debts": None}, None, "מלא גם החזרי הלוואות, או 0, כדי לחשב."),
+    ({"net": None}, None, "כדי לחשב אוטומטית חסר: הכנסה נטו."),
+    ({"net": "", "expenses": "הרבה", "debts": ""}, None,
+     "כדי לחשב אוטומטית חסר: הכנסה נטו, הוצאות, החזרי הלוואות (0 אם אין)."),
+])
+def test_suggested_deposit(form, value, explanation):
+    s = suggested_monthly_deposit(money(**form))
+    assert (s.value, s.explanation) == (value, explanation)
+
+
+@pytest.mark.parametrize("deposit, form, warns", [("4,001", {}, True), ("4,000", {}, False), ("1", {"expenses": "12,000"}, True),
+                                                  ("9,000", {"net": None}, False), ("abc", {}, False), ("", {}, False)])
+def test_deposit_above_surplus_warns_without_blocking(deposit, form, warns):
+    assert (deposit_field(money(deposit=deposit, **form), manual=True).warning == DEPOSIT_ABOVE_SURPLUS) is warns
+    if warns:
+        assert filled(monthly_net_income=4000, monthly_expenses=4000, monthly_deposit=deposit).monthly_deposit > 0
+
+
+@pytest.mark.parametrize("field, text", [("monthly_expenses", "הוצאות חודשיות, בלי החזרי הלוואות ומשכנתא"),
+                                         ("monthly_debt_payments", "החזרי הלוואות ומשכנתא בחודש")])
+def test_expenses_and_debt_payments_are_described_the_same_everywhere(field, text):
+    from portfolio_copilot.agent_tools import tool_specs
+    from portfolio_copilot.situation import SECTIONS
+    [update] = [t["function"] for t in tool_specs() if t["function"]["name"] == "update_profile"]
+    described = json.dumps(update["parameters"], ensure_ascii=False)
+    store, uid = new_store()
+    demo, _ = appmod.build_demo(store, uid)
+    assert InvestorProfile.model_fields[field].description == text and text in described
+    assert text in [getattr(b, "label", None) for b in demo.blocks.values()]
+    assert text in [label for _, rows in SECTIONS for key, label, _ in rows if key == field]
+
+
+def test_prompts_ask_how_a_combined_amount_is_split():
+    from portfolio_copilot.intake import CHAT_PROMPT, DETAILS_PROMPT
+    for prompt in (agent.SYSTEM_PROMPT, CHAT_PROMPT, DETAILS_PROMPT):
+        assert "בלי החזרי הלוואות ומשכנתא" in prompt and "סכום אחד" in prompt
+    assert "אל תספור החזר פעמיים" in agent.SYSTEM_PROMPT and "איך הוא מתחלק" in CHAT_PROMPT
+
+
+def test_manual_deposit_stays_until_reset():
+    box, note, reset = refresh_deposit(False, *deposit_args())
+    assert box["value"] == "4,000" and "₪4,000" in note and reset["visible"] is False
+    manual, box, note, reset = edit_deposit(True, *deposit_args(deposit="5,000"))
+    assert manual is True and "value" not in box and DEPOSIT_ABOVE_SURPLUS in note and reset["visible"] is True
+    box, note, _ = refresh_deposit(True, *deposit_args(net="20,000", deposit="5,000"))
+    assert "value" not in box and "₪14,000" in note and DEPOSIT_ABOVE_SURPLUS not in note
+    manual, unknown, box, _, reset = reset_deposit(
+        *deposit_args(net="20,000", deposit="5,000", unknown=["monthly_deposit", "pension_balance"]))
+    assert manual is False and unknown == ["pension_balance"] and box["value"] == "14,000" and reset["visible"] is False
+
+
+def test_box_filled_by_code_is_not_a_manual_edit():
+    assert edit_deposit(False, *deposit_args(deposit="4,000")) == (appmod.NOCHANGE(),) * 4
+
+
+def test_unknown_deposit_stays_empty():
+    box, note, _ = refresh_deposit(False, *deposit_args(deposit="4,000", unknown=["monthly_deposit"]))
+    assert box["value"] is None and "לא יודע/ת" in note
+
+
+@pytest.mark.parametrize("saved, by_user, unknown, debts, shown, manual", [
+    (None, False, [], 0, "2,000", False), (2000, False, [], 0, "2,000", False), (800, True, [], 0, "800", True),
+    (2000, True, [], 0, "2,000", True),                       # גם סכום ידני ששווה לחישוב נשאר ידני
+    (800, False, [], 0, "2,000", False),                      # סכום מחישוב קודם מתעדכן, ולא נתקע כידני
+    (800, False, ["monthly_debt_payments"], None, "800", True),  # אין ממה לחשב, ולכן לא מוחקים מה שנשמר
+    (None, False, ["monthly_deposit"], 0, None, False)])
+def test_page_load_uses_the_saved_manual_mark(saved, by_user, unknown, debts, shown, manual):
+    store, uid = new_store()
+    store.save_profile(uid, filled().model_copy(update={
+        "monthly_deposit": saved, "deposit_manual": by_user, "unknown_fields": unknown, "monthly_debt_payments": debts}))
+    *form, is_manual, note, reset = appmod.make_form_load_handler(store, uid)()
+    assert dict(zip(FORM_FIELDS, form))["monthly_deposit"]["value"] == shown
+    assert is_manual is manual and reset["visible"] is manual and note
+
+
+def test_manual_mark_is_saved_with_the_form():
+    store, uid = new_store()
+    save = appmod.make_form_handler(store, uid)
+    for by_user in (True, False):
+        save(*[FORM[f] for f in FORM_FIELDS], by_user)
+        assert store.load_profile(uid).deposit_manual is by_user
+    unknown = {**FORM, "monthly_deposit": None, "unknown_fields": ["monthly_deposit", "pension_balance"]}
+    save(*[unknown[f] for f in FORM_FIELDS], True)
+    assert store.load_profile(uid).deposit_manual is False
+
+
+@pytest.mark.parametrize("change, value", [
+    ({"net": "12,000"}, "13,000"), ({"spouse": "9,000"}, "12,000"), ({"expenses": "5,000"}, "12,000"),
+    ({"debts": "2,000"}, "10,000"), ({"status": "רווק"}, "3,000")])
+def test_every_source_change_recalculates_after_a_previous_calculation(change, value):
+    start = dict(status="נשוי", spouse="8,000", debts="1,000")
+    box, *_ = refresh_deposit(False, *deposit_args(**start))
+    assert box["value"] == "11,000"
+    assert edit_deposit(False, *deposit_args(**start, deposit="11,000"))[0] == appmod.NOCHANGE()  # הקוד מילא
+    box, *_ = refresh_deposit(False, *deposit_args(**{**start, **change}, deposit="11,000"))
+    assert box["value"] == value
+
+
+def test_single_married_single():
+    shown = [refresh_deposit(False, *deposit_args(status=s, spouse="8,000"))[0]["value"]
+             for s in ("רווק", "נשוי", "רווק")]
+    assert shown == ["4,000", "12,000", "4,000"]
+
+
+def test_shown_deposit_is_what_gets_saved():
+    store, uid = new_store()
+    box, *_ = refresh_deposit(False, *deposit_args(net="6,000", expenses="4,000"))
+    submit(store, uid, monthly_deposit=box["value"])
+    assert store.load_profile(uid).monthly_deposit == 2000
+    submit(store, uid, monthly_deposit="2,500")
+    assert store.load_profile(uid).monthly_deposit == 2500
+
+
+def test_deposit_set_in_chat_counts_as_manual():
+    store, uid = new_store()
+    submit(store, uid, monthly_deposit="2,000")
+    before, sync = store.load_profile(uid), appmod.make_chat_sync_handler(store, uid)
+    changed, *_ = apply_profile_update(before, {"monthly_expenses": 3000})
+    store.save_profile(uid, changed)
+    assert sync(before, False)[-1] is False
+    changed, *_ = apply_profile_update(before, {"monthly_deposit": 1000})
+    store.save_profile(uid, changed)
+    *form, manual = sync(before, False)
+    assert manual is True and dict(zip(FORM_FIELDS, form))["monthly_deposit"]["value"] == "1,000"
+
+
+# ---------- כרטיס הסיכום מתעדכן בזמן המילוי, בלי לשמור ----------
+def panel_of(store, uid, manual=False, **kw):
+    values = {**FORM, **kw}
+    return appmod.make_live_form_handlers(store, uid)[0](manual, *[values.get(f) for f in FORM_FIELDS])[-1]
+
+
+EMPTY_FORM = dict.fromkeys(FORM_FIELDS)
+PREVIEW, SAVED = "תצוגה מקדימה. עדיין לא נשמר.", ">נשמר<"
+
+
+def test_preview_does_not_write_or_change_the_saved_profile():
+    store, uid = new_store()
+    submit(store, uid)
+    before, changes = store.load_profile(uid), store.conn.total_changes
+    saved = before.model_copy(deep=True)
+    preview = preview_profile(saved, {**FORM, "age": "41", "employment_status": ["שכיר/ה"], "monthly_deposit": "900"})
+    assert (preview.age, preview.employment_status) == (41, ["שכיר/ה"]) and saved == before
+    refresh_form, edit, reset = appmod.make_live_form_handlers(store, uid)
+    args = [{**FORM, "age": "41"}[f] for f in FORM_FIELDS]
+    for out in (refresh_form(False, *args), edit(True, *args), reset(*args)):
+        assert PREVIEW in out[-1] and "גיל 41" in out[-1]
+    assert store.load_profile(uid) == before and store.conn.total_changes == changes
+
+
+@pytest.mark.parametrize("field, value, base", [
+    ("age", "30", {}), ("marital_status", "גרוש", {}), ("children_count", "2", {"marital_status": "גרוש"}),
+    ("spouse_monthly_net_income", "5,000", {"marital_status": "נשוי"}), ("employment_status", ["שכיר/ה"], {}),
+    ("monthly_net_income", "9,000", {}), ("monthly_expenses", "4,000", {}), ("monthly_debt_payments", "0", {}),
+    ("liquid_savings", "10", {}), ("pension_balance", "10", {}), ("study_fund_balance", "10", {}),
+    ("other_assets", "0", {}), ("investment_goal", "לימודים", {}), ("investment_horizon_years", "7", {}),
+    ("recommended_risk_level", "מאוזן", {}), ("unknown_fields", ["pension_balance"], {})])
+def test_every_field_updates_the_card(field, value, base):
+    store, uid = new_store()
+    form = {**EMPTY_FORM, **base}
+    before, after = panel_of(store, uid, **form), panel_of(store, uid, **{**form, field: value})
+    assert before != after and PREVIEW in after
+    counts = [int(re.search(r"חסרים (\d+)", p)[1]) for p in (before, after)]
+    assert counts[1] < counts[0] or field == "marital_status"  # מי שלא רווק נשאל גם על ילדים
+
+
+def test_automatic_deposit_is_part_of_the_preview():
+    store, uid = new_store()
+    panel = panel_of(store, uid, **{**EMPTY_FORM, "monthly_net_income": "9,000", "monthly_expenses": "4,000",
+                                    "monthly_debt_payments": "0"})
+    assert "חודשי ₪5,000" in panel and "✓ כמה אפשר להשקיע כל חודש" in panel
+
+
+@pytest.mark.parametrize("field, bad", [("age", "-5"), ("age", "אבג"), ("monthly_expenses", "4,0x"),
+                                        ("investment_horizon_years", "500"), ("employment_status", ["לא עובד/ת", "שכיר/ה"])])
+def test_invalid_value_keeps_the_card_and_shows_no_error(field, bad):
+    store, uid = new_store()
+    submit(store, uid, monthly_deposit="2,000")
+    good = panel_of(store, uid, monthly_deposit="2,000", manual=True)
+    shown = panel_of(store, uid, monthly_deposit="2,000", manual=True, **{field: bad})
+    strip = lambda p: p[p.index("התקדמות ההיכרות"):]
+    assert strip(shown) == strip(good) and PREVIEW in shown and "pc-banner-err" not in shown
+    status, *_ = submit(store, uid, **{field: bad})
+    assert "עוד לא נשמר" in status  # השגיאה מוצגת רק בשמירה
+
+
+def test_partial_form_with_an_invalid_value_still_previews_the_rest():
+    p = preview_profile(InvestorProfile(), {**EMPTY_FORM, "age": "אבג", "monthly_expenses": "4,000"})
+    assert p.age is None and p.monthly_expenses == 4000
+
+
+def test_card_after_save_is_the_same_as_the_preview():
+    store, uid = new_store()
+    preview = panel_of(store, uid, monthly_deposit="2,000")
+    _, _, _, saved, _ = submit(store, uid, monthly_deposit="2,000")
+    assert PREVIEW in preview and SAVED in saved and PREVIEW not in saved
+    strip = lambda p: p[p.index("התקדמות ההיכרות"):]
+    assert strip(preview) == strip(saved)
+    assert panel_of(store, uid, monthly_deposit="2,000") == saved  # הטופס לא השתנה מאז: עדיין "נשמר"
+    assert PREVIEW in panel_of(store, uid, monthly_deposit="2,000", age=26)
+
+
+def test_failed_save_keeps_the_preview():
+    store, uid = new_store()
+    status, _, profile, panel, _ = submit(store, uid, investment_goal=None)
+    assert "עוד לא נשמר" in status and profile == InvestorProfile() and "גיל 25" in panel and PREVIEW in panel
+
+
+def test_empty_form_has_no_label():
+    store, uid = new_store()
+    assert "pc-preview" not in panel_of(store, uid, **EMPTY_FORM)
+
+
+def test_card_is_saved_after_a_monthly_report():
+    """הטופס מציג את הסכומים של היום, כולל הדיווחים, ולכן דיווח לבדו הוא לא שינוי שלא נשמר."""
+    store, uid = new_store()
+    submit(store, uid, monthly_deposit="2,000")
+    appmod.make_monthly_handler(store, uid)(6000, 100, 50, appmod.FIXED_MODE, 1000)
+    shown = dict(zip(FORM_FIELDS, appmod.make_form_refresh_handler(store, uid)()))
+    assert shown["liquid_savings"]["value"] != "20,000"
+    assert SAVED in panel_of(store, uid, **{f: u["value"] for f, u in shown.items()})

@@ -93,6 +93,8 @@ footer { display: none !important; }
 .gradio-container button.secondary { background: var(--pc-card); border: 1px solid var(--pc-edge); box-shadow: none; color: var(--pc-ink); min-height: 44px; border-radius: 10px; }
 .pc-upload { width: fit-content !important; align-self: flex-start; padding: 0 16px; font-size: 14.5px; }
 .pc-suggest { border-radius: 22px !important; font-size: 14.5px !important; }
+.gradio-container button.pc-next { width: 100%; margin-top: 12px; }
+.gradio-container .pc-panel .row.pc-top-row { align-items: start; }
 .pc-line { justify-content: space-between; align-items: center; }
 .pc-line > :last-child { flex: 0 0 180px !important; min-width: 0 !important; }
 @media (min-width: 900px) { .pc-side { position: sticky; top: 16px; } }
@@ -140,6 +142,7 @@ footer { display: none !important; }
 .pc-ends { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; font-weight: 700; color: #fff !important; }
 .pc-ends span { color: var(--pc-short-text); font-weight: 400; }
 
+.pc-preview { direction: rtl; text-align: right; margin-bottom: 10px; }
 .pc-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .pc-chip { display: inline-block; padding: 4px 12px; border-radius: 999px; font-size: 13.5px; font-weight: 600; }
 .pc-chip-ok { background: var(--pc-ok-soft); color: var(--pc-ok); }
@@ -295,6 +298,29 @@ def month_label(period: str) -> str:
     return f"{MONTH_NAMES[int(month) - 1]} {year}"
 
 
+def deposit_note_html(explanation: str, warning: str | None = None) -> str:
+    """ההסבר מתחת ל"כמה אפשר להשקיע כל חודש", והאזהרה (לא חסימה) כשהסכום מעל העודף."""
+    out = f'<div class="pc-empty">{esc(explanation)}</div>'
+    return out + (f'<div class="pc-banner pc-banner-warn">{esc(warning)}</div>' if warning else "")
+
+
+def payslip_gap_html(slip_period: str | None, report_period: str | None) -> str:
+    """הודעה (לא שגיאה) כשהתלוש מחודש אחר מחודש הדיווח. אותו חודש, או חודש לא ידוע: ריק."""
+    if not slip_period or not report_period or slip_period == report_period:
+        return ""
+    return banner_html(f"התלוש הוא מ{month_label(slip_period)}. הדיווח הוא ל{month_label(report_period)}. "
+                       "נתוני התלוש משמשים כהערכה לחודש הזה. אפשר לשנות את חודש הדיווח.")
+
+
+def payslip_pair_html(own_period: str | None, partner_period: str | None) -> str:
+    """אזהרה בלבד, בלי חסימה, כששני התלושים מחודשים שונים."""
+    if not own_period or not partner_period or own_period == partner_period:
+        return ""
+    text = (f"התלוש שלך מ{month_label(own_period)} והתלוש של בן/בת הזוג מ{month_label(partner_period)}. "
+            "מומלץ תלושים מאותו חודש.")
+    return f'<div class="pc-banner pc-banner-warn">{esc(text)}</div>'
+
+
 PLANNED_CHIP = ' <span class="pc-chip pc-chip-wait">מתוכנן</span>'
 
 
@@ -319,10 +345,10 @@ PROFILE_FIELD_LABELS = {
     "spouse_monthly_net_income": "הכנסת בן/בת זוג",
     "employment_status": "מצב תעסוקתי",
     "monthly_net_income": "הכנסה נטו חודשית",
-    "monthly_expenses": "הוצאות חודשיות",
+    "monthly_expenses": "הוצאות חודשיות, בלי החזרים",
     "monthly_deposit": "כמה אפשר להשקיע כל חודש",
     "liquid_savings": "כסף נזיל",
-    "monthly_debt_payments": "החזרי חובות",
+    "monthly_debt_payments": "החזרי הלוואות ומשכנתא",
     "pension_balance": "יתרת פנסיה",
     "study_fund_balance": "יתרת השתלמות",
     "other_assets": "נכסים אחרים",
@@ -333,13 +359,20 @@ PROFILE_FIELD_LABELS = {
 }
 
 
-def intake_progress_html(profile: InvestorProfile) -> str:
-    """מה כבר נאסף בטופס ההיכרות (או תוקן בשיחה) ומה עוד חסר. הנתונים מגיעים מהפרופיל השמור, לא מהמודל."""
+def preview_label_html(unsaved: bool) -> str:
+    """התווית הקטנה מעל כרטיס הסיכום."""
+    kind, text = ("wait", "תצוגה מקדימה. עדיין לא נשמר.") if unsaved else ("ok", "נשמר")
+    return f'<div class="pc-preview"><span class="pc-chip pc-chip-{kind}">{text}</span></div>'
+
+
+def intake_progress_html(profile: InvestorProfile, unsaved: bool = False) -> str:
+    """מה כבר נאסף בטופס ההיכרות (או תוקן בשיחה) ומה עוד חסר. unsaved: הפרופיל הוא תצוגה מקדימה של הטופס."""
     missing = set(profile.missing_fields())
     if not profile.risk_confirmed:  # missing_fields מדלג על האישור כל עוד אין רמת סיכון
         missing.add("risk_confirmed")
     if not missing:
-        head = banner_html("✅ הפרופיל מלא ונשמר. אפשר לעבור לשלב הבא: מצב והצעה.")
+        head = banner_html("הטופס מלא. כדי לשמור, לחץ \"שמור והמשך\"." if unsaved else
+                           "✅ הפרופיל מלא ונשמר. אפשר לעבור לשלב הבא: מצב והצעה.")
         status = '<span class="pc-chip pc-chip-ok">הושלם</span>'
     else:
         head = ""

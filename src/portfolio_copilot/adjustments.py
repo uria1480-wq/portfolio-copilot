@@ -19,7 +19,7 @@ from typing import Literal
 from pydantic import BaseModel, field_validator
 
 from portfolio_copilot.proposal import (AGE_CAP_BASE, AllocationLine, Proposal, _mix, _split, allocation_percents,
-                                        emergency_target_months, equity_percent, group_totals)
+                                        emergency_target_months, equity_percent, group_totals, monthly_outgoings)
 from portfolio_copilot.restrictions import (ASSET_CLASSES, EQUITY_CLASSES, MONEY_MARKET, apply_restrictions,
                                             blocked_classes, blocked_groups, emergency_asset_class)
 from portfolio_copilot.schemas import InvestorProfile, format_money
@@ -203,7 +203,7 @@ def _apply(base: Proposal, profile: InvestorProfile, adj: ProposalAdjustments) -
         target_amount = s.emergency_target_amount
         months = adjusted_emergency_months(profile, adj.emergency_months_extra)
         if months != s.emergency_target_months:
-            target_amount = round(months * profile.monthly_expenses, 2)
+            target_amount = round(months * monthly_outgoings(profile), 2)
             shortfall = round(max(0.0, target_amount - profile.liquid_savings), 2)
             notes.append(f"התאמה: קרן חירום של {months} חודשים במקום {s.emergency_target_months}, כלומר "
                          f"{format_money(target_amount)} במקום {format_money(s.emergency_target_amount)}.")
@@ -325,7 +325,7 @@ def adjustment_prompt_messages(profile: InvestorProfile, base_proposal: Proposal
     """ההודעות שנשלחות למודל. רק שלושה דברים עוברים: הפרופיל (profile.model_dump()), ההצעה הבסיסית והגורמים
     המותרים (בפרומפט). שום דבר מהשיחה (היסטוריה, הודעות המשתמש, תוצאות כלים) לא עובר.
     life_notes נשלחות פעם אחת, בבלוק נפרד שמסומן כנתונים בלבד, ולכן הן לא כפולות בבלוק הפרופיל."""
-    profile_data = profile.model_dump(mode="json", exclude={"life_notes"})
+    profile_data = profile.model_dump(mode="json", exclude={"life_notes", "deposit_manual"})
     proposal_data = base_proposal.model_dump(mode="json", exclude={"reasons"})
     content = (f"<profile_data>\n{_data_json(profile_data)}\n</profile_data>\n"
                f"<base_proposal_data>\n{_data_json(proposal_data)}\n</base_proposal_data>\n"

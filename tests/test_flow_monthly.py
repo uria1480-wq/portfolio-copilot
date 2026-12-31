@@ -281,13 +281,103 @@ def test_month_choices_cross_the_year():
     assert len(choices) == 16 and choices[-1] == "2027-12"
 
 
-@pytest.mark.parametrize("period, known", [(MONTHS[-2], True), ("2099-01", False), ("08/2024", False), (None, False)])
-def test_payslip_sets_the_report_month(monkeypatch, period, known):
-    store, uid = new_store()
-    doc = {"doc_type": "payslip", "period": period, "data": {}, "warnings": [], "summary": {"net_to_bank": 1.0}}
+# ---------- חודש הדיווח מול חודש התלוש ----------
+TODAY = date(2026, 12, 31)
+
+
+def upload_slip(monkeypatch, store, uid, period, today=TODAY):
+    doc = {"doc_type": "payslip", "period": period, "data": {}, "warnings": [], "summary": {"net_to_bank": 17200.0}}
     monkeypatch.setattr(appmod, "read_payslip", lambda path: doc)
-    *_, month, status = appmod.make_payslip_handler(store, uid)("slip.pdf")
-    assert month.get("value") == (period if known else None) and ("לא זוהה חודש" in status) is not known
+    return appmod.make_payslip_handler(store, uid)("slip.pdf", today)
+
+
+def events(demo, component_id, name):
+    return [d for d in demo.config["dependencies"] if (component_id, name) in [tuple(t) for t in d["targets"]]]
+
+
+@pytest.mark.parametrize("period, known", [("2026-09", True), ("2026-12", True), ("2099-01", False),
+                                           ("08/2024", False), (None, False)])
+def test_payslip_month_is_remembered_and_unknown_month_is_reported(monkeypatch, period, known):
+    store, uid = new_store()
+    net, _, _, slip_month, status = upload_slip(monkeypatch, store, uid, period)
+    assert net == 17200.0 and slip_month == (period if known else None)
+    assert ("לא זוהה חודש" in status) is not known and "pc-banner-err" not in status
+
+
+@pytest.mark.parametrize("today, period, accepted", [(TODAY, "2026-09", True), (TODAY, "2026-08", False),
+                                                     (date(2027, 1, 1), "2026-09", False)])
+def test_three_month_limit_follows_the_date(monkeypatch, today, period, accepted):
+    store, uid = new_store()
+    assert ("התלוש נקרא" in upload_slip(monkeypatch, store, uid, period, today)[-1]) is accepted
+
+
+def test_payslip_upload_does_not_touch_the_report_month():
+    store, uid = new_store()
+    demo, _ = appmod.build_demo(store, uid)
+    period_id = component(demo, "חודש הדיווח")._id
+    for label in ("צרף תלוש שלך (PDF, לא חובה)", "צרף תלוש של בן/בת הזוג (PDF, לא חובה)"):
+        [step] = events(demo, component(demo, label)._id, "upload")
+        after = [d for d in demo.config["dependencies"] if d.get("trigger_after") == step["id"]]
+        assert after and all(period_id not in d["outputs"] for d in [step, *after])
+        assert any(period_id in d["inputs"] for d in after)  # ההודעה על הפער מחושבת מול החודש שנבחר
+
+
+@pytest.mark.parametrize("report, own, partner, own_gap, partner_gap, pair", [
+    ("2026-12", "2026-09", None, True, False, False),
+    ("2026-12", "2026-12", None, False, False, False),
+    ("2026-09", "2026-09", None, False, False, False),        # המשתמש שינה את חודש הדיווח: ההודעה נעלמת
+    ("2026-12", "2026-09", "2026-10", True, True, True),
+    ("2026-12", "2026-10", "2026-10", True, True, False),
+    ("2026-12", None, "2026-12", False, False, False),        # חודש התלוש שלך לא זוהה
+])
+def test_messages_about_payslip_months(report, own, partner, own_gap, partner_gap, pair):
+    store, uid = new_store()
+    store.save_profile(uid, complete_profile(marital_status="נשוי", spouse_monthly_net_income=15000))
+    mine, theirs = appmod.make_slip_months_handler(store, uid)(report, own, partner)
+    assert ("משמשים כהערכה" in mine, "משמשים כהערכה" in theirs) == (own_gap, partner_gap)
+    assert ("מומלץ תלושים מאותו חודש" in theirs, "pc-banner-warn" in theirs) == (pair, pair)
+    assert "pc-banner-err" not in mine + theirs
+
+
+def test_payslip_month_messages_name_the_months():
+    store, uid = new_store()
+    store.save_profile(uid, complete_profile(marital_status="נשוי", spouse_monthly_net_income=15000))
+    notes = appmod.make_slip_months_handler(store, uid)
+    mine, theirs = notes("2026-12", "2026-09", "2026-10")
+    assert ("התלוש הוא מספטמבר 2026. הדיווח הוא לדצמבר 2026. נתוני התלוש משמשים כהערכה לחודש הזה. "
+            "אפשר לשנות את חודש הדיווח.") in mine
+    assert "התלוש שלך מספטמבר 2026 והתלוש של בן/בת הזוג מאוקטובר 2026. מומלץ תלושים מאותו חודש." in theirs
+    store.save_profile(uid, complete_profile(marital_status="גרוש"))
+    assert notes("2026-12", "2026-09", "2026-10")[1] == ""  # שדות בן/בת הזוג כבר לא מוצגים
+
+
+@pytest.mark.parametrize("selected, last_default, today, value", [
+    (None, None, TODAY, "2026-12"),                         # טעינת עמוד
+    ("2026-12", "2026-12", TODAY, "2026-12"),
+    ("2026-12", "2026-12", date(2027, 1, 1), "2027-01"),    # העמוד נשאר פתוח והחודש התחלף
+    ("2026-11", "2026-12", TODAY, "2026-11"),               # בחירה של המשתמש נשארת
+    ("2026-09", "2026-12", date(2027, 1, 1), "2027-01"),    # הבחירה כבר מחוץ לרשימה
+])
+def test_report_month_follows_the_date_but_keeps_a_manual_choice(selected, last_default, today, value):
+    update, default = appmod.refresh_period(selected, last_default, today)
+    assert update["value"] == value and update["choices"] == appmod.month_options(today)
+    assert default == f"{today:%Y-%m}"
+
+
+def test_month_options_change_with_the_date():
+    december, january = appmod.month_options(TODAY), appmod.month_options(date(2027, 1, 1))
+    assert december[0] == ("ספטמבר 2026", "2026-09") and january[0] == ("אוקטובר 2026", "2026-10")
+    assert december[-1][1] == "2027-12" and january[-1][1] == "2028-01"
+
+
+def test_report_month_is_refreshed_on_page_load_and_on_tab_select():
+    store, uid = new_store()
+    demo, _ = appmod.build_demo(store, uid)
+    period_id = component(demo, "חודש הדיווח")._id
+    tab = next(b for b in demo.blocks.values() if type(b).__name__ == "Tab" and b.label == "ניהול חודשי")
+    assert any(period_id in d["outputs"] for d in events(demo, tab._id, "select"))
+    assert any(period_id in d["outputs"] for d in demo.config["dependencies"]
+               if any(t[1] == "load" for t in d["targets"]))
 
 
 @pytest.mark.parametrize("message", [appmod.PAYSLIP_OK, appmod.PARTNER_PAYSLIP_OK])

@@ -106,6 +106,9 @@ SYSTEM_PROMPT = """אתה Portfolio Copilot – מתכנן ומאפיין פינ
   חוץ משאלה אופציונלית אחת: אם בתוצאת update_profile יש optional_question, שאל אותה פעם אחת, כמו שהיא, ואמור שזה
   לא חובה. אם המשתמש סיפר על משהו כזה, קרא ל-add_life_note עם תיאור קצר במילים שלו. אם ענה "לא", "אין" או
   "לא יודע", אל תקרא לכלי ואל תשמור כלום.
+- monthly_expenses הוא הוצאות בלי החזרי הלוואות ומשכנתא, ו-monthly_debt_payments הוא ההחזרים. אם המשתמש אומר סכום אחד
+  שכולל את שניהם ("אני מוציא 12,000 כולל המשכנתא"), אל תשמור אותו: שאל כמה מתוכו החזרים. אל תספור החזר פעמיים.
+  אם הוא מסר גם את הסכום הכולל וגם את ההחזר, שאל כמה ההוצאות בלי ההחזר ואל תחסר בעצמך.
 - אם המשתמש אומר במפורש שהוא לא יודע ("לא יודע", "אין לי מושג"), העבר את השדה ב-unknown_fields. אם הוא אומר שאין לו
   (למשל אין חובות), העבר אותו ב-none_fields. אל תמציא מספר ואל תכתוב 0 בעצמך. שדה כזה נרשם ולא תישאל עליו שוב.
 - תשובה לא ברורה או מתחמקת ("אממ... תלוי", "בערך?", "קשה לומר") היא לא "לא יודע": אל תשלח unknown_fields ואל תקרא
@@ -248,7 +251,7 @@ def chat_step(messages_history: list[dict], current_profile: InvestorProfile,
     today: התאריך שנכנס להקשר ולחישוב אופק משנת יעד (ברירת מחדל: date.today()).
     """
     def profile_message(profile: InvestorProfile) -> dict:
-        return {"role": "system", "content": f"פרופיל נוכחי שנאסף עד כה:\n{profile.model_dump_json()}"}
+        return {"role": "system", "content": f"פרופיל נוכחי שנאסף עד כה:\n{profile.model_dump_json(exclude={'deposit_manual'})}"}
 
     today = today or datetime.date.today()
     today_line = f"התאריך היום: {today.isoformat()}"

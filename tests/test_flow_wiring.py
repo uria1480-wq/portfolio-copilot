@@ -91,14 +91,14 @@ def test_demo_builds_with_form_intake():
 
 
 def test_tabs_and_only_needed_buttons():
-    """לשונית לכל שלב, בלי כפתורי מעבר ורענון. כפתורי ההתאמה מוסתרים עד שיש מה לאשר."""
+    """לשונית לכל שלב, בלי כפתורי רענון. כפתורי ההתאמה והמעבר מוסתרים עד שיש מה לאשר או להמשיך ממנו."""
     store, uid = new_store()
     demo, _ = appmod.build_demo(store, uid)
     kinds = lambda name: [b for b in demo.blocks.values() if type(b).__name__ == name]
     assert [t.label for t in kinds("Tab")] == ["היכרות", "מצב והצעה", "ניהול חודשי", "שאל את הסוכן"]
     buttons = {b.value: b for b in kinds("Button")}
     assert {"שמור והמשך", "קבל הצעה", "חשב חלוקה", "שליחה"} <= set(buttons)
-    assert not any(t.startswith(("רענן", "המשך ל", "יש לי שאלה")) for t in buttons)
+    assert not any(t.startswith("רענן") for t in buttons)
     assert buttons["אשר את ההצעה המותאמת"].parent.visible is False
     assert buttons["נכון, הוסף לפרופיל"].parent.visible is False
 

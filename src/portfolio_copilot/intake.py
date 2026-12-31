@@ -23,8 +23,8 @@ from portfolio_copilot.restrictions import (ASSET_CLASSES, ASSET_GROUPS, add_no_
 from portfolio_copilot.schemas import (CHILDREN_STATUSES, EMPLOYMENT_OPTIONS, GOAL_NONE_TEXT, LIFE_STAGES, MAX_GOALS,
                                        MAX_INCOME_SOURCES, MAX_LIFE_NOTE_LENGTH, MAX_LIFE_NOTES, MAX_LIFE_STAGE_TEXT,
                                        NOT_WORKING, PARTNERED_STATUSES, UNKNOWN_ALLOWED, Goal, IncomeSource,
-                                       InvestorProfile, apply_life_note, apply_profile_update, employment_conflict,
-                                       format_money, normalize_note)
+                                       InvestorProfile, _number, apply_life_note, apply_profile_update,
+                                       employment_conflict, format_money, normalize_note)
 
 # ---------- 1. הטופס (קוד בלבד) ----------
 # השדות בטופס, לפי סדר ההצגה. unknown_fields: מה שסומן ב"אני לא יודע/ת"
@@ -62,12 +62,8 @@ def _is_empty(value) -> bool:
     return value is None or value == [] or (isinstance(value, str) and not value.strip())
 
 
-def apply_form(current: InvestorProfile, values: dict, today: date | None = None
-               ) -> tuple[InvestorProfile, dict[str, str]]:
-    """ערכי הטופס -> (פרופיל חדש, שגיאות לפי שדה). יש שגיאה: מוחזר הפרופיל הקיים בלי שינוי.
-    הטופס הוא התמונה המלאה של השדות שלו, ולכן שדה שנמחק בו לא נשאר בפרופיל מהפעם הקודמת.
-    מה שלא בטופס (הגבלות, הערות) נשמר. כל ערך נבדק באותם ולידטורים של הסוכן (apply_profile_update).
-    רמת הסיכון נבחרת על ידי המשתמש, ולכן היא מאושרת."""
+def _form_values_clean(values: dict) -> tuple[dict, list[str], str | None]:
+    """ערכי הטופס בלי תיבות שלא רלוונטיות למצב המשפחתי: (ערכים, מה לא ידוע, שלב בחיים במילים)."""
     values = {k: values.get(k) for k in FORM_FIELDS}
     unknown = [f for f in (values.pop("unknown_fields") or [])]
     stage_text = normalize_note(values.pop("life_stage_text") or "")[:MAX_LIFE_STAGE_TEXT] or None  # לא חובה
@@ -76,7 +72,14 @@ def apply_form(current: InvestorProfile, values: dict, today: date | None = None
     if values["marital_status"] not in PARTNERED_STATUSES:
         values["spouse_monthly_net_income"] = None
         unknown = [f for f in unknown if f != "spouse_monthly_net_income"]
+    return values, unknown, stage_text
 
+
+def apply_form(current: InvestorProfile, values: dict, today: date | None = None
+               ) -> tuple[InvestorProfile, dict[str, str]]:
+    """ערכי הטופס -> (פרופיל חדש, שגיאות לפי שדה). יש שגיאה: מוחזר הפרופיל הקיים בלי שינוי."""
+    profile, rejected = _form_profile(current, values, today)
+    values, unknown, _ = _form_values_clean(values)
     errors = {}
     for field, value in values.items():
         if not _is_empty(value) or field in unknown:
@@ -88,27 +91,119 @@ def apply_form(current: InvestorProfile, values: dict, today: date | None = None
                 errors[field] = REQUIRED_CHILDREN
             continue
         errors[field] = REQUIRED_OR_UNKNOWN if field in UNKNOWN_ALLOWED else REQUIRED
+    errors.update(rejected)
+    return (current, errors) if errors else (profile, {})
 
+
+def _form_profile(current: InvestorProfile, values: dict, today: date | None = None
+                  ) -> tuple[InvestorProfile, dict[str, str]]:
+    """מה שהטופס היה שומר עכשיו: (פרופיל, מה נדחה וסיבה). השמירה והתצוגה המקדימה עוברות כאן, ולכן הן זהות.
+    הטופס הוא התמונה המלאה של השדות שלו, ולכן שדה שנמחק בו לא נשאר בפרופיל מהפעם הקודמת. שדה שנדחה נשאר כמו שהיה.
+    deposit_manual: המשתמש ערך את הסכום החודשי. מה שלא בטופס (הגבלות, הערות) נשמר. כל ערך נבדק באותם ולידטורים
+    של הסוכן (apply_profile_update). רמת הסיכון נבחרת על ידי המשתמש, ולכן היא מאושרת."""
+    deposit_manual = bool(values.get("deposit_manual"))
+    values, unknown, stage_text = _form_values_clean(values)
     blank = current.model_copy(update={**{f: None for f in values}, "unknown_fields": [], "risk_confirmed": False})
     patch = {k: v for k, v in values.items() if not _is_empty(v)}
     patch["unknown_fields"] = unknown
     if "recommended_risk_level" in patch:
         patch["risk_confirmed"] = True
     profile, _, rejected = apply_profile_update(blank, patch, today)
-    errors.update(rejected)
-    if errors:
-        return current, errors
+    kept = [f for f in rejected if f in values]
+    if kept:
+        profile = profile.model_copy(update={
+            **{f: getattr(current, f) for f in kept},
+            "unknown_fields": [*profile.unknown_fields, *(f for f in kept if f in current.unknown_fields)]})
 
     statuses = profile.employment_status or []
     updates = {"income_sources": [s for s in profile.income_sources if s.kind in statuses]}
     updates["life_stage_text"] = stage_text
+    updates["deposit_manual"] = deposit_manual and profile.monthly_deposit is not None
     if stage_text != current.life_stage_text:
         updates["life_stage"] = None  # הסיווג הקודם היה על טקסט אחר. חדש נכנס רק באישור
     if current.investment_goal is not None and profile.investment_goal != current.investment_goal:
         updates["goals"] = []
     if profile.recommended_risk_level != current.recommended_risk_level:
         updates["agent_reasoning"] = None  # הנימוק הקודם היה על רמת סיכון אחרת
-    return profile.model_copy(update=updates), {}
+    return profile.model_copy(update=updates), rejected
+
+
+def preview_profile(saved: InvestorProfile, values: dict) -> InvestorProfile:
+    """פרופיל זמני לכרטיס הסיכום בזמן המילוי. לא נשמר, ו-saved לא משתנה. ערך חסר או לא תקין לא מפריע לשאר."""
+    return _form_profile(saved, values)[0]
+
+
+def form_is_unsaved(saved: InvestorProfile, values: dict) -> bool:
+    """האם "שמור והמשך" היה משנה משהו בפרופיל, או נעצר על ערך לא תקין."""
+    def comparable(profile: InvestorProfile) -> dict:
+        return {**profile.model_dump(), "unknown_fields": sorted(profile.unknown_fields),
+                "deposit_manual": deposit_is_manual(profile)}
+
+    profile, rejected = _form_profile(saved, values)
+    return bool(rejected) or comparable(profile) != comparable(saved)
+
+
+# ---------- ברירת המחדל ל"כמה אפשר להשקיע כל חודש" (קוד בלבד) ----------
+DEPOSIT_ABOVE_SURPLUS = "זה יותר ממה שנשאר לך לפי ההכנסות וההוצאות."
+DEPOSIT_UNKNOWN = "סימנת \"לא יודע/ת\", ולכן השדה ריק."
+
+
+class SuggestedDeposit(BaseModel):
+    value: float | None = None  # None = חסר נתון
+    explanation: str
+
+
+class DepositField(BaseModel):
+    """מה מוצג בשדה ומתחתיו. value=None: תיבה ריקה. רלוונטי רק כשהמשתמש לא ערך את הסכום בעצמו."""
+    value: float | None = None
+    explanation: str
+    warning: str | None = None
+
+
+def _amount(value) -> float | None:
+    """סכום מתיבה בטופס ("12,000"). ריק או לא תקין: None."""
+    return _number(value, low=0)[0]
+
+
+def suggested_monthly_deposit(values: dict) -> SuggestedDeposit:
+    """ערכי הטופס -> הכנסות פחות הוצאות, פחות החזרי הלוואות (שדה נפרד), לפחות 0.
+    מחושב רק כששלושתם ידועים (0 = ידוע). הכנסת בן/בת הזוג נוספת לנשוי/ה. אם היא לא ידועה, ההסבר אומר זאת."""
+    net, expenses = _amount(values.get("monthly_net_income")), _amount(values.get("monthly_expenses"))
+    debts = _amount(values.get("monthly_debt_payments"))
+    missing = [name for name, v in (("הכנסה נטו", net), ("הוצאות", expenses)) if v is None]
+    if missing:
+        missing += ["החזרי הלוואות (0 אם אין)"] if debts is None else []
+        return SuggestedDeposit(explanation=f"כדי לחשב אוטומטית חסר: {', '.join(missing)}.")
+    if debts is None:
+        return SuggestedDeposit(explanation="מלא גם החזרי הלוואות, או 0, כדי לחשב.")
+    note = ""
+    if values.get("marital_status") in PARTNERED_STATUSES:
+        spouse = _amount(values.get("spouse_monthly_net_income"))
+        if spouse is None:
+            note = " (בלי הכנסת בן/בת הזוג)"
+        net += spouse or 0
+    value = max(0.0, round(net - expenses - debts, 2))
+    return SuggestedDeposit(value=value, explanation=f"הכנסות פחות הוצאות והחזרי הלוואות: "
+                                                     f"{format_money(value)}{note}. אפשר לשנות.")
+
+
+def deposit_is_manual(profile: InvestorProfile) -> bool:
+    """האם הסכום השמור נקבע על ידי המשתמש: נשמר ככזה, או שאין ממה לחשב אותו (ואז החישוב לא יכול היה למלא אותו)."""
+    return profile.monthly_deposit is not None and (
+        profile.deposit_manual or suggested_monthly_deposit(form_values(profile)).value is None)
+
+
+def deposit_field(values: dict, manual: bool) -> DepositField:
+    """מצב השדה. לא ידני: הסכום המחושב, או ריק אם סומן "לא יודע/ת". ידני: הסכום שהוזן, עם אזהרה אם הוא מעל העודף."""
+    suggested = suggested_monthly_deposit(values)
+    if not manual:
+        if "monthly_deposit" in (values.get("unknown_fields") or []):
+            return DepositField(explanation=DEPOSIT_UNKNOWN)
+        return DepositField(**suggested.model_dump())
+    deposit = _amount(values.get("monthly_deposit"))
+    above = None not in (deposit, suggested.value) and deposit > suggested.value
+    return DepositField(value=deposit, explanation=suggested.explanation,
+                        warning=DEPOSIT_ABOVE_SURPLUS if above else None)
 
 
 # ---------- 2. חילוץ מהטקסט החופשי (LLM) ----------
@@ -191,6 +286,7 @@ DETAILS_PROMPT = f"""אתה קורא את מה שמשתמש כתב במילים 
   מה שהסיווג לא תופס (למשל סטודנט שהוא גם הורה, או פנסיונר שמפרנס ילדים) כתוב ב-life_notes.
 {_FIELDS_DOC}
 - question: שאלת הבהרה אחת, רק אם משהו בטקסט סותר את התיבות או לא ברור. אחרת null.
+  ההוצאות בטופס הן בלי החזרי הלוואות ומשכנתא. אם נכתב סכום אחד שכולל את שניהם, שאל כאן איך הוא מתחלק.
 
 כללים:
 - רק מה שכתוב. אל תוסיף פרטים שהמשתמש לא אמר.
@@ -282,6 +378,9 @@ CHAT_PROMPT = f"""אתה מנהל שיחה קצרה בעברית בסוף טופ
 - שאל שאלת הבנה אחת בכל פעם, רק אם התשובה תשנה את ההבנה של המצב: מתי, כמה כסף, האם זה קבוע, מה בדיוק לא לקנות.
   אל תשאל שאלות כלליות כמו "האם יש עוד משהו?" או "האם יש אירועים נוספים?". כשמה שהמשתמש אמר ברור: done=true.
   המשתמש רואה סיכום ויכול להוסיף אליו, ולכן אין צורך לברר אם יש עוד דברים.
+- בטופס, monthly_expenses הוא הוצאות בלי החזרי הלוואות ומשכנתא, ו-monthly_debt_payments הוא ההחזרים. אם המשתמש אומר
+  סכום אחד שכולל את שניהם, שאל איך הוא מתחלק, ואל תספור החזר פעמיים. הסכומים האלה לא נשמרים מהצ'אט:
+  אחרי שהוא ענה, בקש ממנו לעדכן את שתי התיבות בטופס.
 - אם המשתמש אומר שאין לו מה להוסיף או שהוא לא יודע, קבל את זה ואל תלחץ.
 - אם המשתמש מתקן אותך אחרי סיכום, עדכן את כל השדות לפי התיקון.
 - אל תיתן המלצות, אחוזים או סכומים להשקעה, ואל תחשב. שאלות על ההצעה: הפנה למסך "שאל את הסוכן".

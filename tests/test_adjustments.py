@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from portfolio_copilot.adjustments import (EQUITY_SHIFT_MAX, EQUITY_SHIFT_MIN, EXTRA_MONTHS_MAX, MAX_EMERGENCY_MONTHS,
                                            MAX_REASONS, ProposalAdjustments, adjusted_mix, adjustments_enabled,
                                            apply_adjustments, effective_adjustments)
-from portfolio_copilot.proposal import build_proposal
+from portfolio_copilot.proposal import build_proposal, monthly_outgoings
 from portfolio_copilot.restrictions import ASSET_CLASSES, EQUITY_CLASSES, MONEY_MARKET, blocked_classes
 from portfolio_copilot.schemas import InvestorProfile
 
@@ -244,3 +244,25 @@ def test_monthly_allocation_matches_adjusted_proposal(seed):
     for line, prop_line in zip(alloc.lines, out.capital.allocation):
         assert abs(line.amount - rest * prop_line.percent / 100) <= 0.02
     assert allocate_monthly(p, 5000, TODAY, adjustments=None) == allocate_monthly(p, 5000, TODAY)
+
+
+# ---------- יעד קרן החירום כולל החזרי הלוואות ----------
+@pytest.mark.parametrize("debts, outgoings", [(0, 8000), (2500, 10500), (None, 8000)])
+def test_emergency_target_is_months_times_expenses_and_debt_payments(debts, outgoings):
+    from portfolio_copilot.monthly import allocate_monthly
+    p = profile(monthly_debt_payments=debts, liquid_savings=40000)
+    assert monthly_outgoings(p) == outgoings
+    base = build_proposal(p, TODAY)
+    assert (base.safety.emergency_target_amount, base.safety.shortfall) == (6 * outgoings, 6 * outgoings - 40000)
+    assert base.safety.current_months == round(40000 / outgoings, 1)
+    extra = adj(extra=2, factors=("unstable_income",), reasons=("הכנסה משתנה",))
+    adjusted = apply_adjustments(base, p, extra)
+    assert (adjusted.safety.emergency_target_amount, adjusted.safety.shortfall) == (8 * outgoings, 8 * outgoings - 40000)
+    # החלוקה החודשית מסכימה עם ההצעה, גם בבסיס וגם בהתאמה מאושרת
+    for approved, target in ((None, 6 * outgoings), (extra, 8 * outgoings)):
+        assert allocate_monthly(p, 10 ** 6, today=TODAY, adjustments=approved).emergency_amount == target - 40000
+
+
+def test_emergency_reason_says_what_is_counted():
+    with_debt, without = (build_proposal(profile(monthly_debt_payments=d), TODAY).reasons[0] for d in (2500, 0))
+    assert "לפי הוצאות והחזרי הלוואות של ₪10,500 בחודש" in with_debt and "לפי הוצאות של ₪8,000 בחודש" in without

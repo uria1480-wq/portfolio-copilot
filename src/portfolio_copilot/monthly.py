@@ -9,7 +9,7 @@ from datetime import date
 from pydantic import BaseModel, Field
 
 from portfolio_copilot.adjustments import ProposalAdjustments, plan_overrides
-from portfolio_copilot.proposal import _emergency, _emergency_reason, _mix, _needs, _required_ok, _split
+from portfolio_copilot.proposal import _emergency, _emergency_reason, _mix, _needs, _required_ok, _split, monthly_outgoings
 from portfolio_copilot.restrictions import ASSET_CLASSES, MONEY_MARKET, blocked_classes, emergency_asset_class
 from portfolio_copilot.schemas import InvestorProfile, current_month, format_money
 
@@ -105,7 +105,7 @@ def allocate_monthly(profile: InvestorProfile, deposit: float, today: date | Non
         months, target, profile_shortfall = _emergency(profile)
         reasons.append(_emergency_reason(profile, months, target))
         if months_override is not None:
-            target = round(months_override * profile.monthly_expenses, 2)
+            target = round(months_override * monthly_outgoings(profile), 2)
             profile_shortfall = round(max(0.0, target - profile.liquid_savings), 2)
             reasons.append(f"לפי ההתאמה שאישרת: יעד קרן החירום {months_override} חודשים במקום {months}, "
                            f"כלומר {format_money(target)}.")

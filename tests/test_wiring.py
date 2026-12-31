@@ -5,7 +5,15 @@ os.environ.setdefault("OPENAI_BASE_URL", "http://localhost")
 
 from types import SimpleNamespace
 
+import pytest
+
+pytest.importorskip("gradio")
+
+from test_flow_interview import complete_profile, new_store
+from test_flow_monthly import component, events
+
 from portfolio_copilot import agent
+from portfolio_copilot import app as appmod
 from portfolio_copilot.agent_tools import tool_specs
 from portfolio_copilot.db import Store
 from portfolio_copilot.schemas import InvestorProfile
@@ -50,3 +58,99 @@ def test_system_prompt_covers_failures_found_in_evals():
     assert 'חובה לקרוא לו גם לשאלות "למה"' in prompt
     assert "תשובה לא ברורה" in prompt and "שאל שוב" in prompt
 
+
+# ---------- כפתורי הניווט ----------
+def built_demo():
+    store, uid = new_store()
+    store.save_profile(uid, complete_profile())
+    demo, _ = appmod.build_demo(store, uid)
+    return demo, store, uid
+
+
+def button(demo, text):
+    return next(b for b in demo.blocks.values() if type(b).__name__ == "Button" and b.value == text)
+
+
+def clicks(demo, block):
+    return [d for d in demo.config["dependencies"] if (block._id, "click") in [tuple(t) for t in d["targets"]]]
+
+
+def followers(demo, step):
+    return [d for d in demo.config["dependencies"] if d.get("trigger_after") == step["id"]]
+
+
+def run(demo, step, *args):
+    return demo.fns[step["id"]].fn(*args)
+
+
+@pytest.mark.parametrize("text", ["המשך לניהול החודשי", "יש לך שאלות? שאל את הסוכן"])
+def test_next_buttons_are_primary_and_hidden_at_first(text):
+    demo, *_ = built_demo()
+    b = button(demo, text)
+    assert b.visible is False and b.variant == "primary" and "pc-next" in b.elem_classes
+
+
+def test_proposal_reveals_the_button_that_opens_monthly():
+    demo, *_ = built_demo()
+    b = button(demo, "המשך לניהול החודשי")
+    [show] = clicks(demo, button(demo, "קבל הצעה"))
+    [reveal] = [d for d in followers(demo, show) if d["outputs"] == [b._id]]
+    assert reveal["trigger_only_on_success"] and run(demo, reveal)["visible"] is True
+    [go] = clicks(demo, b)
+    assert run(demo, go).selected == "monthly"
+
+
+def test_report_reveals_the_button_that_opens_chat_without_sending():
+    demo, store, uid = built_demo()
+    b = button(demo, "יש לך שאלות? שאל את הסוכן")
+    [calc] = clicks(demo, button(demo, "חשב חלוקה"))
+    [refreshed] = followers(demo, calc)
+    [reveal] = [d for d in followers(demo, refreshed) if d["outputs"] == [b._id]]
+    report = appmod.make_monthly_handler(store, uid)
+    good, bad = report(17000, 0, 0, appmod.FIXED_MODE, 1000), report(17000, 0, 0, appmod.FIXED_MODE, -5)
+    replaced = report(17000, 0, 0, appmod.FIXED_MODE, 1000)  # נפתח בהודעת "עודכן", וזה עדיין דיווח
+    assert [run(demo, reveal, h)["visible"] for h in (good, bad, replaced, "")] == [True, False, True, False]
+    [go] = clicks(demo, b)
+    tabs, question = run(demo, go)
+    msg_input = next(x for x in demo.blocks.values() if getattr(x, "placeholder", None) == "כתוב כאן הודעה ולחץ Enter...")
+    assert tabs.selected == "chat" and question == "הסבר לי את החלוקה החודשית" and go["outputs"][1] == msg_input._id
+    assert all(d["js"] and not d["outputs"] for d in followers(demo, go))  # רק גלילה למעלה, בלי שליחה
+
+
+# ---------- כרטיס הסיכום בזמן המילוי ----------
+FIELD_LABELS = {
+    "age": "גיל", "life_stage_text": "באיזה שלב בחיים אתם נמצאים?", "marital_status": "מצב משפחתי",
+    "children_count": "מספר ילדים", "spouse_monthly_net_income": "הכנסה נטו של בן/בת הזוג",
+    "employment_status": "מצב תעסוקתי", "monthly_net_income": "הכנסה נטו שלך, מכל המקורות יחד",
+    "monthly_expenses": "הוצאות חודשיות, בלי החזרי הלוואות ומשכנתא",
+    "monthly_debt_payments": "החזרי הלוואות ומשכנתא בחודש", "liquid_savings": "כסף נזיל וחסכונות בבנק",
+    "pension_balance": "קרן פנסיה", "study_fund_balance": "קרן השתלמות", "other_assets": 'נכסים אחרים (נדל"ן, רכב ועוד)',
+    "investment_goal": "יעד", "investment_horizon_years": "בעוד כמה שנים תצטרך את הכסף",
+    "recommended_risk_level": "רמת סיכון", "unknown_fields": "מה אני לא יודע/ת"}
+
+
+def live_step(demo, source):
+    """השלב שמעדכן את כרטיס הסיכום אחרי שינוי ברכיב."""
+    [step] = [d for d in events(demo, source._id, "change") if demo.fns[d["id"]].fn.__name__ in ("refresh_form", "edit_deposit")]
+    return step
+
+
+@pytest.mark.parametrize("field", [f for f in appmod.FORM_FIELDS if f != "monthly_deposit"])
+def test_every_form_field_updates_card_and_deposit_in_one_step(field):
+    demo, *_ = built_demo()
+    source, box = component(demo, FIELD_LABELS[field]), component(demo, "כמה אפשר להשקיע כל חודש")
+    step = live_step(demo, source)
+    card = next(b for b in demo.blocks.values() if "התקדמות ההיכרות" in str(getattr(b, "value", "")))
+    assert demo.fns[step["id"]].fn.__name__ == "refresh_form" and step["trigger_mode"] == "always_last"
+    assert source._id in step["inputs"] and {box._id, card._id} <= set(step["outputs"])
+
+
+def test_deposit_filled_by_code_does_not_mark_manual_or_loop():
+    demo, *_ = built_demo()
+    box = component(demo, "כמה אפשר להשקיע כל חודש")
+    step = live_step(demo, box)
+    assert demo.fns[step["id"]].fn.__name__ == "edit_deposit"
+    assert run(demo, step, False, *[None] * len(appmod.FORM_FIELDS)) == (appmod.NOCHANGE(),) * 5
+    refresh_step = live_step(demo, component(demo, "גיל"))
+    manual_state = step["outputs"][0]
+    assert manual_state not in refresh_step["outputs"]  # החישוב האוטומטי לא יכול לסמן "ידני"

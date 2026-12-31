@@ -158,18 +158,25 @@ def pension_track(age: int, equity_pct: float) -> str:
     return next(label for minimum, label in PENSION_TRACKS if equity_pct >= minimum)
 
 
+def monthly_outgoings(profile: InvestorProfile) -> float:
+    """מה שיוצא בכל חודש גם בחירום: ההוצאות ועוד החזרי הלוואות ומשכנתא (שדה נפרד). חסר = 0.
+    כל יעד של קרן חירום הוא מספר חודשים כפול הסכום הזה."""
+    return round((profile.monthly_expenses or 0) + (profile.monthly_debt_payments or 0), 2)
+
+
 def _emergency(profile: InvestorProfile) -> tuple[int, float, float]:
     """חוק 1: (יעד בחודשים, יעד בשקלים, חסר בשקלים). דורש monthly_expenses ו-liquid_savings."""
     months = emergency_target_months(profile)
-    target = round(months * profile.monthly_expenses, 2)
+    target = round(months * monthly_outgoings(profile), 2)
     return months, target, round(max(0.0, target - profile.liquid_savings), 2)
 
 
 def _emergency_reason(profile: InvestorProfile, months: int, target: float) -> str:
     why = ("שכיר/ה ויש הכנסה נוספת של בן/בת הזוג" if months == EMERGENCY_MONTHS_TWO_INCOMES
            else "אין שתי הכנסות קבועות במשק הבית")
+    what = "הוצאות והחזרי הלוואות" if profile.monthly_debt_payments else "הוצאות"
     return (f"קרן חירום: יעד {months} חודשי הוצאות ({why}), כלומר {format_money(target)} "
-            f"לפי הוצאות של {format_money(profile.monthly_expenses)} בחודש. יש היום {format_money(profile.liquid_savings)}.")
+            f"לפי {what} של {format_money(monthly_outgoings(profile))} בחודש. יש היום {format_money(profile.liquid_savings)}.")
 
 
 def _needs(profile: InvestorProfile, missing: list[str]):
@@ -226,8 +233,8 @@ def build_proposal(profile: InvestorProfile, today: date | None = None) -> Propo
         safety.emergency_target_months = months
         safety.emergency_target_amount = target_amount
         safety.shortfall = shortfall
-        if profile.monthly_expenses > 0:
-            safety.current_months = round(profile.liquid_savings / profile.monthly_expenses, 1)
+        if monthly_outgoings(profile) > 0:
+            safety.current_months = round(profile.liquid_savings / monthly_outgoings(profile), 1)
         reasons.append(_emergency_reason(profile, months, target_amount))
         if shortfall > 0:
             safety.steps.append(f"להשלים קרן חירום: חסרים {format_money(shortfall)}. ההפקדות הראשונות הולכות ל"

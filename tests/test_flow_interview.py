@@ -69,7 +69,7 @@ def test_full_journey(monkeypatch):
                                      "none_fields": ["monthly_debt_payments", "study_fund_balance", "other_assets"]}),
                  reply="מה היעד שלך?")
     _, history, profile, panel, _ = out
-    assert "✓ יתרת פנסיה" in panel and "✓ החזרי חובות" in panel and "יעד" in panel
+    assert "✓ יתרת פנסיה" in panel and "✓ החזרי הלוואות ומשכנתא" in panel and "יעד" in panel
 
     out, _ = say(monkeypatch, chat, "פרישה, 10 שנים. ואל תקנה לי ZIM", history, profile,
                  ("update_profile", {"investment_goal": "פרישה", "investment_horizon_years": 10,
@@ -144,7 +144,7 @@ def test_intake_progress_card():
     # מספר ילדים מופיע לכל מי שלא רווק
     assert "מספר ילדים" in married and "מספר ילדים" not in empty
     assert "מספר ילדים" not in intake_progress_html(InvestorProfile(marital_status="רווק"))
-    for label in ("מצב משפחתי", "מצב תעסוקתי", "הכנסה נטו חודשית", "הוצאות חודשיות", "כסף נזיל", "החזרי חובות",
+    for label in ("מצב משפחתי", "מצב תעסוקתי", "הכנסה נטו חודשית", "הוצאות חודשיות", "כסף נזיל", "החזרי הלוואות ומשכנתא",
                   "יתרת פנסיה", "יתרת השתלמות", "נכסים אחרים", "יעד"):
         assert f"{label}" in empty
     # "לא יודע" נספר כנענה בכרטיס

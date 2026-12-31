@@ -4,7 +4,7 @@
 לא קורא אחזקות, מחירים, דוחות קרנות או תלושים, ולא את תשובות הטופס הישן או את ההזנה הידנית הישנה.
 הפרופיל לא משתנה: מה שנוסף מהדיווחים מוצג בנפרד, עם מקור "דיווח חודשי".
 """
-from portfolio_copilot.schemas import InvestorProfile, current_month, format_money
+from portfolio_copilot.schemas import DEBT_PAYMENTS_TEXT, EXPENSES_TEXT, InvestorProfile, current_month, format_money
 
 SOURCE_INTERVIEW = "ראיון"
 SOURCE_MONTHLY = "דיווח חודשי"
@@ -21,8 +21,8 @@ SECTIONS = [
     ("תזרים חודשי", [
         ("monthly_net_income", "הכנסה נטו חודשית", "money"),
         ("spouse_monthly_net_income", "הכנסת בן/בת זוג", "money"),
-        ("monthly_expenses", "הוצאות חודשיות", "money"),
-        ("monthly_debt_payments", "החזרי חובות בחודש", "money"),
+        ("monthly_expenses", EXPENSES_TEXT, "money"),
+        ("monthly_debt_payments", DEBT_PAYMENTS_TEXT, "money"),
         ("monthly_deposit", "כמה אפשר להפריש בחודש", "money"),
     ]),
     ("נכסים", [

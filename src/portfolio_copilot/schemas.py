@@ -25,6 +25,9 @@ def normalize_note(text) -> str:
     return " ".join(str(text).split())
  
  
+# אותו ניסוח בטופס, בסכמה, בכלי של הסוכן ובתמונת המצב, כדי שההחזרים לא ייספרו פעמיים
+EXPENSES_TEXT = "הוצאות חודשיות, בלי החזרי הלוואות ומשכנתא"
+DEBT_PAYMENTS_TEXT = "החזרי הלוואות ומשכנתא בחודש"
 LIFE_STAGES = ("נוער", "סטודנט", "משפחה צעירה", "לקראת פרישה", "פנסיונר")
 RISK_LEVELS = ("שמרני", "מאוזן", "אגרסיבי")
 SALARIED, SELF_EMPLOYED, NOT_WORKING = "שכיר/ה", "עצמאי/ת", "לא עובד/ת"
@@ -83,6 +86,9 @@ class InvestorProfile(BaseModel):
     # היקף ותזרים
     initial_amount: Optional[float] = Field(default=None, description="סכום ראשוני להשקעה (אם צוין)")
     monthly_deposit: Optional[float] = Field(default=None, description="הפקדה חודשית מתוכננת (אם צוינה)")
+    deposit_manual: bool = Field(
+        default=False, description="המשתמש קבע את monthly_deposit בעצמו, ולכן החישוב האוטומטי בטופס לא מחליף אותו"
+    )
     needs_cashflow: Optional[bool] = Field(
         default=None,
         description="האם זקוק למשיכת קצבה/תזרים חודשי מהתיק (נפוץ בגיל פרישה) או רק צבירה",
@@ -133,9 +139,9 @@ class InvestorProfile(BaseModel):
         default_factory=list, description="פירוט מקורות ההכנסה, כשיש כמה. נשמר אחרי אישור המשתמש (intake.py)"
     )
     monthly_net_income: Optional[float] = Field(default=None, ge=0, description="הכנסה נטו חודשית")
-    monthly_expenses: Optional[float] = Field(default=None, ge=0, description="הוצאות חודשיות")
+    monthly_expenses: Optional[float] = Field(default=None, ge=0, description=EXPENSES_TEXT)
     liquid_savings: Optional[float] = Field(default=None, ge=0, description="כסף נזיל וחסכונות בבנק")
-    monthly_debt_payments: Optional[float] = Field(default=None, ge=0, description="החזרי חובות בחודש")
+    monthly_debt_payments: Optional[float] = Field(default=None, ge=0, description=DEBT_PAYMENTS_TEXT)
     pension_balance: Optional[float] = Field(default=None, ge=0, description="יתרה בקרן הפנסיה")
     study_fund_balance: Optional[float] = Field(default=None, ge=0, description="יתרה בקרן ההשתלמות")
     other_assets: Optional[float] = Field(default=None, ge=0, description="נכסים אחרים")
@@ -436,6 +442,9 @@ def apply_profile_update(current: InvestorProfile, patch: dict, today: date | No
         if name not in data["unknown_fields"]:
             data["unknown_fields"] = [*data["unknown_fields"], name]
         accepted[name] = "unknown"
+
+    if "monthly_deposit" in accepted:
+        data["deposit_manual"] = data["monthly_deposit"] is not None
 
     if data["marital_status"] == SINGLE and data["children_count"] is not None:
         data["children_count"] = None

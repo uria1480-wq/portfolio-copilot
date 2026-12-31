@@ -95,6 +95,7 @@ footer { display: none !important; }
 .pc-suggest { border-radius: 22px !important; font-size: 14.5px !important; }
 .gradio-container button.pc-next { width: 100%; margin-top: 12px; }
 .gradio-container .pc-panel .row.pc-top-row { align-items: start; }
+#pc-proposal, #pc-report { scroll-margin-top: 16px; }
 .pc-line { justify-content: space-between; align-items: center; }
 .pc-line > :last-child { flex: 0 0 180px !important; min-width: 0 !important; }
 @media (min-width: 900px) { .pc-side { position: sticky; top: 16px; } }

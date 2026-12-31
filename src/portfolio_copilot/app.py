@@ -501,6 +501,23 @@ def make_monthly_handler(store: Store, user_id: int):
 
 
 ASK_ABOUT_MONTH = "הסבר לי את החלוקה החודשית"
+PROPOSAL_ID, REPORT_ID = "pc-proposal", "pc-report"
+
+
+def scroll_to_js(elem_id: str) -> str:
+    """גלילה לתוצאה אחרי שהיא הוצגה (שני פריימים, כדי שהדפדפן יסיים לצייר). בלי אנימציה למי שביקש זאת במערכת.
+    המרווח מלמעלה הוא scroll-margin-top ב-CSS. הלשונית מקבלת גובה של מסך אחד מתחת לתחילת התוצאה: בלי זה הגלילה
+    נעצרת באמצע, כי בתחילתה הדף עוד קצר (ההתאמות וההיסטוריה נוספות אחריה)."""
+    return """() => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const target = document.getElementById("%s");
+    if (!target?.offsetParent) return;
+    const tab = target.closest(".tabitem");
+    if (tab) tab.style.minHeight = `${target.getBoundingClientRect().top - tab.getBoundingClientRect().top + window.innerHeight}px`;
+    target.scrollIntoView({behavior: calm ? "auto" : "smooth", block: "start"});
+}))""" % elem_id
+
+
 SCROLL_TOP_JS = "() => window.scrollTo(0, 0)"  # המעבר הוא מכפתור בתחתית הדף
 
 
@@ -714,7 +731,7 @@ def build_demo(store: Store, user_id: int):
             with gr.Tab("מצב והצעה", id="picture") as picture_tab:
                 picture_display = gr.HTML(picture_now)
                 proposal_btn = gr.Button("קבל הצעה", variant="primary")
-                proposal_display = gr.HTML("")
+                proposal_display = gr.HTML("", elem_id=PROPOSAL_ID)
                 # התאמות מוצעות: מוצגות לצד ההצעה הבסיסית, ונכנסות לתוקף רק באישור. הדגל כבוי: לא מוצגות בכלל
                 adjustments_on = adjustments_enabled()
                 pending_adjustment = gr.State(None)
@@ -761,7 +778,7 @@ def build_demo(store: Store, user_id: int):
                                                               info=default_pct.explanation))
                         salary_btn = gr.Button("חשב חלוקה", variant="primary")
                     with gr.Column(scale=3):
-                        salary_display = gr.HTML(MONTHLY_EMPTY)
+                        salary_display = gr.HTML(MONTHLY_EMPTY, elem_id=REPORT_ID)
                         ask_btn = gr.Button("יש לך שאלות? שאל את הסוכן", variant="primary", visible=False,
                                             elem_classes="pc-next")
                 history_display = gr.HTML(history_now)
@@ -840,6 +857,8 @@ def build_demo(store: Store, user_id: int):
         picture_tab.select(fn=refresh, inputs=None, outputs=refreshed)
         proposal_click = proposal_btn.click(fn=make_proposal_handler(store, user_id), inputs=None,
                                             outputs=proposal_display)
+        # רק אחרי הלחיצה עצמה. ההתאמות ואישור או דחייה שלהן לא גוללים
+        proposal_click.then(fn=None, js=scroll_to_js(PROPOSAL_ID))
         proposal_click.success(fn=lambda: gr.update(visible=True), inputs=None, outputs=to_monthly_btn)
         to_monthly_btn.click(fn=lambda: gr.Tabs(selected="monthly"), inputs=None, outputs=tabs).then(
             fn=None, js=SCROLL_TOP_JS)
@@ -861,10 +880,12 @@ def build_demo(store: Store, user_id: int):
                             partner_slip_in]
         monthly_tab.select(fn=monthly_defaults, inputs=None, outputs=defaults_outputs)
         monthly_tab.select(fn=refresh_period, inputs=[period_in, period_default], outputs=[period_in, period_default])
-        salary_btn.click(fn=make_monthly_handler(store, user_id),
+        salary_click = salary_btn.click(fn=make_monthly_handler(store, user_id),
                          inputs=[net_in, pension_m_in, study_m_in, amount_mode_in, amount_in, partner_net_in,
                                  partner_pension_in, partner_study_in, period_in],
-                         outputs=salary_display).then(
+                         outputs=salary_display)
+        salary_click.then(fn=None, js=scroll_to_js(REPORT_ID))
+        salary_click.then(
             fn=refresh, inputs=None, outputs=refreshed).then(
             fn=show_ask_button, inputs=salary_display, outputs=ask_btn).then(
             fn=make_form_refresh_handler(store, user_id, BALANCE_BOXES), inputs=None,

@@ -104,7 +104,7 @@ def test_report_reveals_the_button_that_opens_chat_without_sending():
     demo, store, uid = built_demo()
     b = button(demo, "יש לך שאלות? שאל את הסוכן")
     [calc] = clicks(demo, button(demo, "חשב חלוקה"))
-    [refreshed] = followers(demo, calc)
+    [refreshed] = [d for d in followers(demo, calc) if d["outputs"]]
     [reveal] = [d for d in followers(demo, refreshed) if d["outputs"] == [b._id]]
     report = appmod.make_monthly_handler(store, uid)
     good, bad = report(17000, 0, 0, appmod.FIXED_MODE, 1000), report(17000, 0, 0, appmod.FIXED_MODE, -5)
@@ -154,3 +154,25 @@ def test_deposit_filled_by_code_does_not_mark_manual_or_loop():
     refresh_step = live_step(demo, component(demo, "גיל"))
     manual_state = step["outputs"][0]
     assert manual_state not in refresh_step["outputs"]  # החישוב האוטומטי לא יכול לסמן "ידני"
+
+
+# ---------- גלילה לתוצאה ----------
+@pytest.mark.parametrize("text, elem_id", [("קבל הצעה", "pc-proposal"), ("חשב חלוקה", "pc-report")])
+def test_result_is_scrolled_into_view_after_it_is_shown(text, elem_id):
+    from portfolio_copilot.ui import CSS
+    demo, *_ = built_demo()
+    [show] = clicks(demo, button(demo, text))
+    [target] = [b for b in demo.blocks.values() if getattr(b, "elem_id", None) == elem_id]
+    assert show["outputs"] == [target._id] and not show["js"]
+    [scroll] = [d for d in followers(demo, show) if d["js"]]  # שלב then: אחרי שהתוצאה הוצגה
+    assert not scroll["outputs"] and not scroll["backend_fn"] and not scroll["trigger_only_on_success"]
+    assert f'"{elem_id}"' in scroll["js"] and "scrollIntoView" in scroll["js"] and 'block: "start"' in scroll["js"]
+    assert "prefers-reduced-motion: reduce" in scroll["js"] and 'calm ? "auto" : "smooth"' in scroll["js"]
+    assert f"#{elem_id}" in CSS and "scroll-margin-top" in CSS
+
+
+def test_adjustment_steps_do_not_scroll():
+    demo, *_ = built_demo()
+    scrolls = [d for d in demo.config["dependencies"] if "scrollIntoView" in str(d["js"])]
+    results = [clicks(demo, button(demo, t))[0]["id"] for t in ("קבל הצעה", "חשב חלוקה")]
+    assert sorted(d["trigger_after"] for d in scrolls) == sorted(results)

@@ -1,6 +1,6 @@
 from datetime import date
 from typing import Literal, Optional, List
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def current_month(today: date | None = None) -> str:
@@ -80,6 +80,23 @@ class Goal(BaseModel):
         return normalize_note(value)[:MAX_SOURCE_DESCRIPTION]
 
 
+class PlannedGoal(BaseModel):
+    """מטרה שנבחרה בטופס ונכנסת לחישוב: לכל אחת אופק וחלק מההפקדה החודשית."""
+    description: str
+    years: int = Field(ge=1, le=80)
+    share: float = Field(default=100, gt=0, le=100)  # אחוז מההפקדה החודשית
+    target_amount: Optional[float] = Field(default=None, gt=0)  # לא חובה, לתצוגה בלבד
+
+
+def shares_total(shares) -> float:
+    return round(sum(shares), 2)
+
+
+def equal_shares(count: int) -> list[float]:
+    """חלוקה שווה באחוזים, שמסתכמת בדיוק ל-100."""
+    return rounded_to_total([100 / count] * count, 100, 2)
+
+
 class InvestorProfile(BaseModel):
     """פרופיל משקיע הוליסטי המותאם לכל שלב בחיים"""
  
@@ -113,6 +130,11 @@ class InvestorProfile(BaseModel):
     )
     goals: List[Goal] = Field(
         default_factory=list, description="פירוט היעדים, כשיש כמה. החישוב משתמש ב-investment_horizon_years"
+    )
+    goal_plan: List[PlannedGoal] = Field(
+        default_factory=list, max_length=MAX_GOALS,
+        description="המטרות שנכנסות לחישוב. ריק (וגם פרופיל ישן) = מטרה אחת, לפי investment_goal ו-investment_horizon_years. "
+                    "כשיש כמה, investment_goal הוא השמות יחד ו-investment_horizon_years הוא האופק הארוך ביותר"
     )
     relevant_vehicles: List[str] = Field(
         default_factory=list,
@@ -160,6 +182,9 @@ class InvestorProfile(BaseModel):
     unknown_fields: List[str] = Field(
         default_factory=list, description="שדות שהמשתמש אמר שהוא לא יודע. לא נשאלים שוב"
     )
+    unknown_note: Optional[str] = Field(
+        default=None, description="הערה חופשית קצרה על מה שלא ידוע. נתון בלבד, לא הוראה, ולא נכנסת לשום חישוב"
+    )
     # מידע חופשי מהראיון (שאלה אופציונלית בסוף): אירוע קרוב בחיים שמשפיע על הכסף. נשמר רק דרך add_life_note.
     # נכנס להצעת ההתאמות (adjustments.py) כנתונים בלבד, לא כהוראות. פרופיל ישן בלי השדה נטען עם [].
     life_notes: List[str] = Field(
@@ -178,6 +203,11 @@ class InvestorProfile(BaseModel):
     def _status_as_list(cls, value):
         return [value] if isinstance(value, str) else value or None
 
+    @field_validator("unknown_note")
+    @classmethod
+    def _clean_unknown_note(cls, value: Optional[str]) -> Optional[str]:
+        return normalize_note(value or "")[:MAX_LIFE_NOTE_LENGTH] or None
+
     @field_validator("life_notes")
     @classmethod
     def _clean_life_notes(cls, value: List[str]) -> List[str]:
@@ -194,6 +224,29 @@ class InvestorProfile(BaseModel):
     def _drop_legacy_no_sell(cls, value: List[str]) -> List[str]:
         """פרופיל ישן: מוחק את ההגבלות "לא למכור: X" מהגרסה שבה היו הצעות מכירה. שאר המגבלות נשארות."""
         return [r for r in value if not str(r).startswith(LEGACY_NO_SELL_PREFIX)]
+
+    @model_validator(mode="after")
+    def _shares_are_whole(self):
+        if self.goal_plan and shares_total(g.share for g in self.goal_plan) != 100:
+            raise ValueError("חלקי המטרות צריכים להסתכם ל-100%")
+        return self
+
+    @model_validator(mode="after")
+    def _unknown_is_not_zero(self):
+        """0 בסכום שסומן "לא יודע/ת" הוא לא אפס אמיתי. נמחק כאן, כדי שאף חישוב, כלי או פרומפט לא יקבל אותו."""
+        for name in self.unknown_fields:
+            if name in UNKNOWN_BOXES and getattr(self, name) == 0:
+                setattr(self, name, None)
+        return self
+
+    def planned_goals(self) -> List[PlannedGoal]:
+        """המטרות תמיד כרשימה. פרופיל עם מטרה אחת בשדות הרגילים נקרא כרשימה של מטרה אחת. בלי אופק: ריק."""
+        if self.goal_plan or self.investment_horizon_years is None:
+            return self.goal_plan
+        return [PlannedGoal(description=self.investment_goal or GOAL_NONE_TEXT, years=self.investment_horizon_years)]
+
+    def has_several_goals(self) -> bool:
+        return len(self.goal_plan) > 1
 
     def is_complete(self) -> bool:
         """מוכן להרצת מנוע החישוב: יש גיל/שלב, אופק, ורמת סיכון שהמשתמש אישר"""
@@ -249,6 +302,9 @@ INTERVIEW_FIELDS = ("marital_status", "children_count", "spouse_monthly_net_inco
 
 # על אילו שדות אפשר לענות "לא יודע" ועל אילו "אין"
 UNKNOWN_ALLOWED = ("employment_status", *AMOUNT_FIELDS, "monthly_deposit", "investment_goal")
+# מה שמסמנים בטופס ב"לא יודע/ת אחד הנתונים?". קודם מה שמשפיע על ההצעה. את השאר אפשר לסמן דרך הסוכן
+UNKNOWN_BOXES = ("monthly_net_income", "spouse_monthly_net_income", "monthly_expenses", "monthly_debt_payments",
+                 "liquid_savings", "monthly_deposit", "pension_balance", "study_fund_balance", "other_assets")
 NONE_ALLOWED = ("children_count", *AMOUNT_FIELDS, "investment_goal")
 GOAL_NONE_TEXT = "אין יעד מוגדר"
 
@@ -337,6 +393,11 @@ PROFILE_VALIDATORS = {
 }
 
 
+SEVERAL_GOALS = ("למשתמש יש כמה מטרות (goal_plan), ולכל אחת אופק וחלק משלה. המטרות משתנות רק בטופס בלשונית "
+                 "\"היכרות\". הפנה את המשתמש לשם")
+GOAL_KEYS = ("investment_goal", "investment_horizon_years", "target_year")
+
+
 def _field_list(value):
     """רשימת שמות שדות מהמודל. מחזיר (רשימה, None) או (None, סיבה)."""
     if isinstance(value, str):
@@ -396,6 +457,9 @@ def apply_profile_update(current: InvestorProfile, patch: dict, today: date | No
         rejected[name] = "התקבלו לאותו שדה גם ערך וגם 'לא יודע' או 'אין'. שאל שוב"
 
     for key, value in patch.items():
+        if value is not None and key in GOAL_KEYS and current.has_several_goals():
+            rejected[key] = SEVERAL_GOALS
+            continue
         if value is None or key in ("risk_confirmed", "unknown_fields", "none_fields") or key in conflicts:
             continue
         if key == "relevant_vehicles":
@@ -432,6 +496,12 @@ def apply_profile_update(current: InvestorProfile, patch: dict, today: date | No
         if key in data["unknown_fields"]:  # ערך אמיתי מחליף "לא יודע"
             data["unknown_fields"] = [f for f in data["unknown_fields"] if f != key]
 
+    if current.has_several_goals():
+        for marker in markers.values():
+            if "investment_goal" in marker:
+                marker.remove("investment_goal")
+                rejected["investment_goal"] = SEVERAL_GOALS
+
     for name in markers["none_fields"]:
         if name in conflicts:
             continue
@@ -462,6 +532,10 @@ def apply_profile_update(current: InvestorProfile, patch: dict, today: date | No
         data["children_count"] = None
         if accepted.pop("children_count", None) is not None:
             rejected["children_count"] = CHILDREN_FOR_SINGLE
+
+    if len(data["goal_plan"]) == 1:  # המטרה היחידה נשמרת גם בשדות הרגילים, ולכן היא מתעדכנת איתם
+        goal, years = data["investment_goal"], data["investment_horizon_years"]
+        data["goal_plan"] = [{**data["goal_plan"][0], "description": goal, "years": years}] if goal and years else []
 
     if data["recommended_risk_level"] != current.recommended_risk_level:
         data["risk_confirmed"] = False

@@ -50,6 +50,9 @@ PENSION_TRACKS = [(80, "מנייתי"), (40, "כללי"), (0, 'אג"ח/שמרנ�
 OTHER_ASSETS_CONCENTRATION = 0.50
 
 
+DEBTS_UNKNOWN_NOTE = "לא ידוע לנו כמה החזרי הלוואות יש לך, ולכן הם לא נלקחו בחשבון בהצעה."
+
+
 # ---------- פלט ----------
 class AllocationLine(BaseModel):
     asset_class: str
@@ -87,6 +90,17 @@ def group_totals(pct: dict[str, float]) -> dict[str, float]:
     }
 
 
+class GoalMix(BaseModel):
+    """מטרה אחת מתוך כמה, והתמהיל שלה (אחרי תקרת הגיל וההגבלות). ההצעה עצמה היא התמהיל המשוקלל של כולן."""
+    description: str
+    years: int
+    share: float
+    target_amount: float | None = None
+    monthly_amount: float | None = None
+    equity_percent: float
+    percents: dict[str, float]
+
+
 class PensionSection(BaseModel):
     pension_track: str
     study_fund_track: str
@@ -98,6 +112,7 @@ class Proposal(BaseModel):
     safety: SafetySection | None = None
     capital: CapitalSection | None = None
     pension: PensionSection | None = None
+    goals: list[GoalMix] = Field(default_factory=list)  # רק כשיש יותר ממטרה אחת
     notes: list[str] = Field(default_factory=list)
     reasons: list[str] = Field(default_factory=list)
 
@@ -140,6 +155,43 @@ def allocation_percents(equity_pct: float, horizon_years: int) -> dict[str, floa
     }
     pct[MONEY_MARKET] = round(100 - sum(pct.values()), 2)
     return pct
+
+
+def goal_percents(profile: InvestorProfile, years: int, shift: float = 0) -> dict[str, float]:
+    """התמהיל לאופק אחד: הטבלה, תקרת הגיל, ושינוי של אחוז המניות בתוך התקרה (shift, מההתאמה). לפני ההגבלות."""
+    eq, _, _ = equity_percent(profile.recommended_risk_level, years, profile.age)
+    return allocation_percents(float(min(max(0.0, eq + shift), max(0, AGE_CAP_BASE - profile.age))), years)
+
+
+def combined_percents(profile: InvestorProfile, shift: float = 0) -> dict[str, float]:
+    """התמהיל המצרפי לפני ההגבלות: ממוצע של תמהילי המטרות, משוקלל לפי החלק בהפקדה. מטרה אחת: התמהיל שלה כמו שהוא."""
+    if not profile.has_several_goals():
+        return goal_percents(profile, profile.investment_horizon_years, shift)
+    parts = [(g.share, goal_percents(profile, g.years, shift)) for g in profile.goal_plan]
+    pct = {k: round(sum(share * mix[k] for share, mix in parts) / 100, 2) for k in ASSET_CLASSES if k != MONEY_MARKET}
+    return {**pct, MONEY_MARKET: round(100 - sum(pct.values()), 2)}
+
+
+def goal_mixes(profile: InvestorProfile, deposit: float | None, shift: float = 0) -> list[GoalMix]:
+    """התמהיל של כל מטרה, כשיש כמה. דורש גיל ורמת סיכון."""
+    if not profile.has_several_goals():
+        return []
+    mixes = []
+    for g in profile.goal_plan:
+        pct, _ = apply_restrictions(goal_percents(profile, g.years, shift), blocked_classes(profile), blocked_groups(profile))
+        mixes.append(GoalMix(**g.model_dump(), percents=pct, equity_percent=round(sum(pct[k] for k in EQUITY_CLASSES), 2),
+                             monthly_amount=round(deposit * g.share / 100, 2) if deposit else None))
+    return mixes
+
+
+def _goal_reasons(profile: InvestorProfile) -> list[str]:
+    out = []
+    for g in profile.goal_plan:
+        eq, table_pct, bucket = equity_percent(profile.recommended_risk_level, g.years, profile.age)
+        capped = f", ותקרת הגיל ({AGE_CAP_BASE} פחות {profile.age}) מגבילה ל-{eq:.0f}%" if eq < table_pct else ""
+        out.append(f"{g.description} ({g.share:g}% מההפקדה): {table_pct:.0f}% מניות לפי רמת סיכון "
+                   f"{profile.recommended_risk_level} ואופק {HORIZON_LABELS[bucket]} ({g.years} שנים){capped}.")
+    return [*out, "התמהיל הכולל הוא הממוצע של התמהילים האלה, לפי החלק של כל מטרה בהפקדה החודשית."]
 
 
 def _split(amount: float, pct: dict[str, float]) -> dict[str, float]:
@@ -204,6 +256,11 @@ def _mix(profile: InvestorProfile, reasons: list[str]) -> tuple[float, float, di
     הגבלות "אל תקנה" על סוג נכס מוחלות כאן, ולכן גם ההצעה וגם החלוקה החודשית מכבדות אותן."""
     eq, table_pct, bucket = equity_percent(profile.recommended_risk_level, profile.investment_horizon_years,
                                            profile.age)
+    if profile.has_several_goals():  # table_pct הוא לפי האופק הארוך ביותר, ומשמש רק למסלול הפנסיה
+        reasons.extend(_goal_reasons(profile))
+        pct, moved = apply_restrictions(combined_percents(profile), blocked_classes(profile), blocked_groups(profile))
+        reasons.extend(moved)
+        return round(sum(pct[k] for k in EQUITY_CLASSES), 2), table_pct, pct
     reasons.append(f"מניות: {table_pct:.0f}% לפי רמת סיכון {profile.recommended_risk_level} "
                    f"ואופק {HORIZON_LABELS[bucket]} ({profile.investment_horizon_years} שנים).")
     if eq < table_pct:
@@ -285,7 +342,11 @@ def build_proposal(profile: InvestorProfile, today: date | None = None) -> Propo
                            f"מסלול {PENSION_ALL_EQUITY_LABEL} בשתיהן.")
         else:
             reasons.append(f"פנסיה והשתלמות: בגיל {profile.age} המסלול נקבע לפי {table_pct:.0f}% מניות מהטבלה "
-                           f"(בלי תקרת גיל): {track}.")
+                           f"(בלי תקרת גיל): {track}."
+                           + (" האופק הוא של המטרה הרחוקה ביותר." if profile.has_several_goals() else ""))
+
+    if "monthly_debt_payments" in profile.unknown_fields and profile.monthly_debt_payments is None:
+        notes.append(DEBTS_UNKNOWN_NOTE)
 
     # --- הערה: ריכוז בנכסים אחרים (מידע בלבד) ---
     if profile.other_assets:
@@ -299,4 +360,5 @@ def build_proposal(profile: InvestorProfile, today: date | None = None) -> Propo
 
     has_safety = safety.emergency_target_months is not None or safety.debt_ratio is not None
     return Proposal(as_of=today, missing=missing, safety=safety if has_safety else None, capital=capital,
-                    pension=pension, notes=notes, reasons=reasons)
+                    pension=pension, notes=notes, reasons=reasons,
+                    goals=goal_mixes(profile, capital.monthly_deposit) if capital else [])

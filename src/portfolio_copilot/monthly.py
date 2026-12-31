@@ -82,12 +82,15 @@ def emergency_deposited(history: list[dict]) -> float:
 
 def allocate_monthly(profile: InvestorProfile, deposit: float, today: date | None = None,
                      already_in_emergency: float = 0.0,
-                     adjustments: ProposalAdjustments | None = None) -> MonthlyAllocation:
+                     adjustments: ProposalAdjustments | None = None,
+                     kept_emergency: float | None = None) -> MonthlyAllocation:
     """מחלק הפקדה חודשית: קודם משלימים חוסר בקרן החירום (לכספית, או לתחליף שלה אם היא אסורה),
     והשאר לפי התמהיל של build_proposal.
     החוסר = יעד פחות הנזיל בפרופיל פחות מה שכבר הופנה לקרן בדיווחים קודמים (already_in_emergency), ולא פחות מ-0.
     adjustments: התאמה שהמשתמש אישר (adjustments.py). משנה את יעד קרן החירום ואת התמהיל לפי אותם כללים כמו
     ההצעה המותאמת. None (ברירת מחדל): בדיוק כמו בלי שכבת ההתאמות.
+    kept_emergency: בתיקון של דיווח שכבר כלול בפרופיל, מה שהלך אז לקרן החירום. הכסף הזה כבר נמצא בכסף הנזיל, ולכן
+    החלק שלו לא מחושב מחדש (אחרת אותו סכום היה נספר גם כנזיל וגם כהשקעה).
     הסכומים מעוגלים כך שהסכום הכולל שווה בדיוק להפקדה. אין מכירות."""
     today = today or date.today()
     if deposit is None or deposit <= 0:
@@ -101,7 +104,10 @@ def allocate_monthly(profile: InvestorProfile, deposit: float, today: date | Non
 
     emergency = 0.0
     emergency_class = emergency_asset_class(blocked_classes(profile))
-    if need("monthly_expenses", "liquid_savings"):
+    if kept_emergency is not None:
+        emergency = round(min(kept_emergency, deposit), 2)
+        reasons.append(f"הדיווח הזה כבר כלול בכסף הנזיל ששמרת, ולכן החלק של קרן החירום נשאר {format_money(emergency)}.")
+    elif need("monthly_expenses", "liquid_savings"):
         months, target, profile_shortfall = _emergency(profile)
         reasons.append(_emergency_reason(profile, months, target))
         if months_override is not None:
@@ -192,6 +198,10 @@ class MonthlyReport(BaseModel):
     total_pension: float
     total_study_fund: float
     percent_base: str | None = None        # "נטו שלך" או "נטו משותף", כשהסכום הוזן באחוזים
+    # כמה ביקשו להשקיע, כמו שהוזן, כדי שאפשר יהיה לערוך. None = דיווח מגרסה קודמת
+    amount_mode: str | None = None
+    amount_value: float | None = None
+    edited: bool = False
     set_aside: float
     free_to_spend: float
     total_saved_this_month: float
@@ -211,16 +221,18 @@ def monthly_report(profile: InvestorProfile, net: float, pension: float | None, 
                    amount_mode: str, amount_value: float, today: date | None = None,
                    partner_net: float | None = None, already_in_emergency: float = 0.0,
                    partner_pension: float | None = None, partner_study_fund: float | None = None,
-                   adjustments: ProposalAdjustments | None = None, period: str | None = None) -> MonthlyReport:
+                   adjustments: ProposalAdjustments | None = None, period: str | None = None,
+                   editing: bool = False, kept_emergency: float | None = None) -> MonthlyReport:
     """הדיווח החודשי: כמה מושקע החודש (סכום קבוע או אחוז), ואיך הוא מתחלק (allocate_monthly).
     amount_mode הוא "fixed" (שקלים) או "percent" (25 = 25%). האחוז חל על הנטו שלך,
     ואם הוזן נטו בן/בת הזוג, על הנטו המשותף. פנסיה והשתלמות מסוכמות לשני בני הזוג. אין מכירות.
-    period: חודש הדיווח (can_report). None: החודש הנוכחי."""
+    period: חודש הדיווח (can_report). None: החודש הנוכחי.
+    editing: תיקון של חודש שכבר דווח. מותר גם לחודש ישן, וסכומי בן/בת הזוג שדווחו אז נשמרים."""
     today = today or date.today()
     period = period or current_month(today)
-    if not can_report(period, today):
+    if not editing and not can_report(period, today):
         raise ValueError(f"אפשר לדווח מ-{MONTHS_BACK} חודשים אחורה ועד {MONTHS_AHEAD} חודשים קדימה")
-    if not profile.is_partnered():
+    if not profile.is_partnered() and not editing:
         # השדות לא מוצגים למי שלא נשוי/בזוגיות, אז ערכים שנשארו בהם לא נספרים
         partner_net = partner_pension = partner_study_fund = None
     if not net or net <= 0:
@@ -241,7 +253,7 @@ def monthly_report(profile: InvestorProfile, net: float, pension: float | None, 
         raise ValueError(f"אופן חישוב לא מוכר: {amount_mode}")
     if deposit > household:
         raise ValueError(f"הסכום להשקעה ({format_money(deposit)}) גבוה מה{base_label} שנכנס החודש ({format_money(household)})")
-    allocation = allocate_monthly(profile, deposit, today, already_in_emergency, adjustments)
+    allocation = allocate_monthly(profile, deposit, today, already_in_emergency, adjustments, kept_emergency)
     if amount_mode == "percent":
         detail = (f"{format_money(net)} שלך + {format_money(partner_net)} של בן/בת הזוג = {format_money(household)}" if combined
                   else format_money(net))
@@ -257,8 +269,74 @@ def monthly_report(profile: InvestorProfile, net: float, pension: float | None, 
                          partner_pension=p_pension, partner_study_fund=p_study,
                          household_net=household, total_pension=total_pension, total_study_fund=total_study,
                          percent_base=base_label if amount_mode == "percent" else None,
+                         amount_mode=amount_mode, amount_value=float(amount_value), edited=editing,
                          set_aside=deposit, free_to_spend=round(household - deposit, 2),
                          total_saved_this_month=round(deposit + total_pension + total_study, 2), allocation=allocation)
+
+
+# ---------- עריכה ומחיקה של דיווח קיים ----------
+def report_inputs(event: dict) -> dict:
+    """מה שהוזן בדיווח שמור, למילוי הטופס בעריכה. דיווח מגרסה קודמת בלי אופן החישוב: הסכום שהושקע, בשקלים."""
+    mode = event.get("amount_mode")
+    return {"net": event.get("net"), "pension": event.get("pension_contributions"),
+            "study": event.get("study_fund_contributions"), "mode": mode or "fixed",
+            "value": event.get("amount_value") if mode else event.get("set_aside"),
+            "partner_net": event.get("partner_net"), "partner_pension": event.get("partner_pension"),
+            "partner_study": event.get("partner_study_fund")}
+
+
+def _deposited_before(earlier: list[dict], included, period: str, today: date | None) -> float:
+    """כמה כבר הופנה לקרן החירום בדיווחים שקדמו לדיווח, מתוך אלה שעוד לא כלולים בפרופיל."""
+    until = max(period, current_month(today))
+    return emergency_deposited([e for e in earlier if e.get("period") not in included and (e.get("period") or "") <= until])
+
+
+def _later_changes(profile: InvestorProfile, earlier: list[dict], later: list[dict], included,
+                   adjustments: ProposalAdjustments | None, today: date | None) -> list[dict]:
+    """הדיווחים שאחרי השינוי שהחלק שלהם בקרן החירום השתנה, עם חלוקה חדשה. מה שהוזן בהם לא משתנה.
+    דיווח שכבר כלול בפרופיל, או רשומה ישנה בלי חלוקה, נשארים כמו שהם."""
+    done, changed = list(earlier), []
+    for event in later:
+        old = event.get("allocation")
+        if old and event.get("period") and event["period"] not in included:
+            new = allocate_monthly(profile, event["set_aside"], today,
+                                   _deposited_before(done, included, event["period"], today), adjustments)
+            if new.emergency_amount != old.get("emergency_amount"):
+                percent = [r for r in old.get("reasons", [])[:1] if r.startswith("סכום להשקעה:")]
+                new.reasons = [*percent, *new.reasons]
+                event = {**event, "allocation": {**new.model_dump(mode="json"), "as_of": old.get("as_of")}}
+                changed.append(event)
+        done.append(event)
+    return changed
+
+
+def _split_at(reports: list[dict], period: str) -> tuple[list[dict], dict, list[dict]]:
+    index = next((i for i, e in enumerate(reports) if e.get("period") == period), None)
+    if index is None:
+        raise ValueError("אין דיווח שמור לחודש הזה")
+    return reports[:index], reports[index], reports[index + 1:]
+
+
+def edit_report(profile: InvestorProfile, reports: list[dict], included, period: str, net, pension, study_fund,
+                amount_mode: str, amount_value, adjustments: ProposalAdjustments | None = None,
+                today: date | None = None, **partner) -> tuple[MonthlyReport, list[dict]]:
+    """תיקון של חודש שכבר דווח: (הדיווח המתוקן, דיווחים מאוחרים שהחלוקה שלהם השתנתה בגללו).
+    reports: לפי סדר הדיווח (Store.reports_in_order). included: החודשים שכבר כלולים בפרופיל. החישוב הוא מההתחלה
+    ולא לפי הפרש, ולפי הפרופיל של היום, כי לא נשמר פרופיל לכל חודש. התוצאה כמו לדווח כך מלכתחילה."""
+    earlier, old, later = _split_at(reports, period)
+    kept = emergency_deposited([old]) if period in included else None
+    report = monthly_report(profile, net, pension, study_fund, amount_mode, amount_value, today,
+                            already_in_emergency=_deposited_before(earlier, included, period, today),
+                            adjustments=adjustments, period=period, editing=True, kept_emergency=kept, **partner)
+    fixed = report.model_dump(mode="json")
+    return report, _later_changes(profile, [*earlier, fixed], later, included, adjustments, today)
+
+
+def delete_report(profile: InvestorProfile, reports: list[dict], included, period: str,
+                  adjustments: ProposalAdjustments | None = None, today: date | None = None) -> list[dict]:
+    """מחיקה: הדיווחים המאוחרים שהחלוקה שלהם משתנה, כאילו החודש הזה לא דווח."""
+    earlier, _, later = _split_at(reports, period)
+    return _later_changes(profile, earlier, later, included, adjustments, today)
 
 
 def history_row(event: dict) -> dict:
@@ -272,4 +350,5 @@ def history_row(event: dict) -> dict:
         "total_study_fund": event.get("total_study_fund", event.get("study_fund_contributions")),
         "set_aside": event.get("set_aside"),
         "emergency": allocation.get("emergency_amount") if allocation else None,
+        "edited": bool(event.get("edited")),
     }

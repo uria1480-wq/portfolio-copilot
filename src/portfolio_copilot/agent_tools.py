@@ -11,7 +11,7 @@ from portfolio_copilot.restrictions import (ASSET_CLASSES, ASSET_GROUPS, MAX_RES
 from portfolio_copilot.schemas import (DEBT_PAYMENTS_TEXT, EMPLOYMENT_OPTIONS, EXPENSES_TEXT, LIFE_STAGES, MARITAL_OPTIONS, MAX_CHILDREN,
                                        MAX_LIFE_NOTE_LENGTH, MAX_LIFE_NOTES, NONE_ALLOWED, RISK_LEVELS, UNKNOWN_ALLOWED, InvestorProfile,
                                        apply_life_note, apply_profile_update)
-from portfolio_copilot.situation import with_reports
+from portfolio_copilot.situation import missing_effects, with_reports
 
 PROFILE_TOOL_SPECS = [
     {
@@ -23,12 +23,13 @@ PROFILE_TOOL_SPECS = [
                 "מה נדחה ולמה (rejected), מה עוד חסר (missing) ואת השדה הבא לשאול עליו (next_field). "
                 "שלח רק שדות שהמשתמש אמר במפורש. risk_confirmed=true רק אם המשתמש אישר במפורש את רמת הסיכון. "
                 "אם המשתמש אמר שהוא לא יודע, שלח את שם השדה ב-unknown_fields. אם אמר שאין לו, שלח אותו ב-none_fields. "
-                "אל תמציא מספר או 0 בעצמך. אם המשתמש אמר סכום אחד להוצאות ולהחזרי הלוואות יחד, אל תשלח אותו: "
+                "אל תמציא מספר או 0 בעצמך. שדה שכבר ב-unknown_fields של הפרופיל נשאר לא ידוע עד שהמשתמש מוסר ערך. אם המשתמש אמר סכום אחד להוצאות ולהחזרי הלוואות יחד, אל תשלח אותו: "
                 "שאל קודם איך הוא מתחלק. הכנסת בן/בת הזוג נשאלת רק אם marital_status הוא נשוי. "
                 "מספר ילדים (children_count) נשאל רק אם marital_status אינו רווק. "
                 "אם המשתמש אמר שבן/בת הזוג לא עובד/ת או בלי הכנסה, שלח spouse_monthly_net_income ב-none_fields. "
                 "אם המשתמש נקב בשנת יעד (למשל 2029), שלח target_year ולא investment_horizon_years: הקוד מחשב את האופק "
-                "בשנים מול התאריך של היום. אל תחשב שנים בעצמך."
+                "בשנים מול התאריך של היום. אל תחשב שנים בעצמך. "
+                "אם בפרופיל יש כמה מטרות (goal_plan), יעד ואופק משתנים רק בטופס, והקוד דוחה אותם כאן."
             ),
             "parameters": {
                 "type": "object",
@@ -148,9 +149,12 @@ TOOL_SPECS = [*PROFILE_TOOL_SPECS,
                 "מחזיר את ההצעה שהקוד בונה מהפרופיל (כמו כפתור \"קבל הצעה\"): קרן חירום וחובות (safety), "
                 "תמהיל בסוגי נכסים להון הנזיל ולהפקדה החודשית (capital), מסלול לפנסיה ולהשתלמות (pension), "
                 "מה חסר בפרופיל (missing) והנימוקים (reasons). ההצעה בסוגי נכסים בלבד. "
+                "כשיש כמה מטרות, goals הוא התמהיל של כל אחת (percents, share, years), ו-capital הוא התמהיל הכולל. "
                 "סך האחוזים לפי קבוצה (מניות, אג\"ח, כספית) נמצא ב-capital.totals: השתמש בו ואל תחבר אחוזים בעצמך. "
                 "אם יש adjustment, המשתמש אישר התאמה וזו ההצעה שבתוקף: factors ו-reasons הם מה שהשפיע, "
-                "ו-adjustment.base הם המספרים של ההצעה הבסיסית (לפני)."
+                "ו-adjustment.base הם המספרים של ההצעה הבסיסית (לפני). "
+                "unknown_fields: מה שהמשתמש לא יודע. not_computed: מה לא חושב או חושב חלקית בגלל נתון חסר. "
+                "אמור זאת, ואל תשלים מספר בעצמך."
             ),
             "parameters": {"type": "object", "properties": {}, "required": []},
         },
@@ -190,6 +194,12 @@ def tool_specs() -> list:
     return list(TOOL_SPECS)
 
 
+
+
+def _unknown_info(profile: InvestorProfile) -> dict:
+    """מה לא ידוע ואיך זה משפיע, לצד כל חישוב שהסוכן מקבל. אין כאלה: ריק, והתוצאה כמו שהייתה."""
+    unknown = profile.unknown_fields
+    return {"unknown_fields": unknown, "not_computed": missing_effects(profile, unknown)} if unknown else {}
 
 
 def _restriction_item(args: dict) -> tuple[str | None, str | None]:
@@ -290,7 +300,7 @@ def run_tool(name: str, args: dict, store, user_id: int, profile: InvestorProfil
             base = build_proposal(profile, today)
             approved = approved_adjustments(store, user_id)
             if approved is None or effective_adjustments(base, profile, approved) is None:
-                return base.model_dump(mode="json")
+                return {**base.model_dump(mode="json"), **_unknown_info(profile)}
             # ההצעה שבתוקף היא המותאמת שהמשתמש אישר. ה"לפני" מגיע מהקוד, כדי שהסוכן לא יחשב הפרשים בעצמו
             result = apply_adjustments(base, profile, approved).model_dump(mode="json")
             result["adjustment"] = {
@@ -300,7 +310,7 @@ def run_tool(name: str, args: dict, store, user_id: int, profile: InvestorProfil
                          "emergency_target_months": base.safety.emergency_target_months if base.safety else None,
                          "emergency_target_amount": base.safety.emergency_target_amount if base.safety else None},
             }
-            return result
+            return {**result, **_unknown_info(profile)}
 
         if name == "get_monthly_allocation":
             amount, percent = args.get("amount"), args.get("percent_of_net")
@@ -308,11 +318,15 @@ def run_tool(name: str, args: dict, store, user_id: int, profile: InvestorProfil
                 return {"error": "שלח amount (שקלים) או percent_of_net (אחוז מהנטו), לא את שניהם"}
             percent_reason = None
             if percent is not None:
+                if "monthly_net_income" in profile.unknown_fields:
+                    return {"error": "ההכנסה נטו לא ידועה (המשתמש סימן \"לא יודע/ת\"), ולכן אי אפשר לחשב ממנה אחוז. "
+                                     "בקש סכום בשקלים, או הצע להשלים את ההכנסה"}
                 amount, percent_reason = amount_from_percent_of_net(profile, percent)
             elif amount is None:
                 amount = profile.monthly_deposit
             if amount is None:
-                return {"error": "לא צוין סכום, ובפרופיל אין הפקדה חודשית"}
+                return {"error": "לא צוין סכום, וההפקדה החודשית לא ידועה (המשתמש סימן \"לא יודע/ת\"). בקש סכום"
+                        if "monthly_deposit" in profile.unknown_fields else "לא צוין סכום, ובפרופיל אין הפקדה חודשית"}
             already = emergency_deposited(store.list_new_reports(user_id))
             result = allocate_monthly(profile, float(amount), today, already,
                                       approved_adjustments(store, user_id)).model_dump(mode="json")
@@ -320,7 +334,7 @@ def run_tool(name: str, args: dict, store, user_id: int, profile: InvestorProfil
                 result["reasons"].insert(0, percent_reason)
                 result["amount_from_percent"] = {"percent_of_net": float(percent),
                                                  "monthly_net_income": profile.monthly_net_income, "amount": amount}
-            return result
+            return {**result, **_unknown_info(profile)}
 
         return {"error": f"כלי לא מוכר: {name}"}
     except ValueError as e:

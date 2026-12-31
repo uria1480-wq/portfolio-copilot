@@ -3,7 +3,7 @@
 הרצה:  uv run python evals/run_risk_fit.py [--repeat N] [--delay שניות] [--only טקסט]
 
 הקריאה נשלחת בכל המקרים, גם כשהשער בקוד (should_check) היה חוסך אותה, כדי לבדוק את המודל. העמודה "שער" מראה אם
-האפליקציה הייתה שואלת. בודק mismatch, direction ו-essential_need, ולא את הניסוח: ההודעות מודפסות לקריאה.
+האפליקציה הייתה שואלת. בודק mismatch, direction, essential_need, ועל איזו מטרה ההערה (כשיש כמה), ולא את הניסוח: ההודעות מודפסות לקריאה.
 פלט שהסכמה פסלה נספר ככישלון. יציאה עם קוד 1 אם מקרה נכשל, או אם קריאה לא עברה בגלל תקשורת.
 """
 import argparse
@@ -32,6 +32,8 @@ def problems(case, fit) -> list[str]:
         out.append(f"direction={fit.direction}")
     if case.essential_need is not None and fit.essential_need != case.essential_need:
         out.append(f"essential_need={fit.essential_need}")
+    if case.goals and fit.mismatch != "none" and set(fit.goals) != set(case.goals):
+        out.append(f"goals={', '.join(fit.goals) or 'ריק'}")
     return out
 
 

@@ -37,6 +37,8 @@ def judge(case, start: InvestorProfile, turn) -> tuple[bool, str]:
             ok = value == getattr(start, name) and unknown == (name in start.unknown_fields)
         elif isinstance(expected, (int, float)) and not isinstance(expected, bool):
             ok = value is not None and abs(float(value) - expected) < 0.01
+        elif isinstance(value, list):  # שדה רשימה (employment_status): הרשימה צריכה להכיל את הערך
+            ok = expected in value
         else:
             ok = value == expected
         if not ok:

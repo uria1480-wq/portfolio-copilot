@@ -5,11 +5,12 @@ import inspect
 from portfolio_copilot.adjustments import AdjustmentView
 from portfolio_copilot.intake import IntakeDetails, detail_values, details_token
 from portfolio_copilot.monthly import MonthlyReport, history_row, is_planned
-from portfolio_copilot.proposal import Proposal, SafetySection
+from portfolio_copilot.proposal import DEBTS_UNKNOWN_NOTE, GoalMix, Proposal, SafetySection
 from portfolio_copilot.restrictions import (ASSET_CLASSES, CORP_BONDS, GOV_BONDS, MONEY_MARKET, US_EQUITY, WORLD_EQUITY,
                                             restriction_text)
 from portfolio_copilot.risk_fit import SaveNotes
-from portfolio_copilot.schemas import Goal, IncomeSource, InvestorProfile, format_money, rounded_to_total
+from portfolio_copilot.schemas import (DEBT_PAYMENTS_TEXT, EXPENSES_TEXT, Goal, IncomeSource, InvestorProfile,
+                                       PlannedGoal, format_money, rounded_to_total)
 from portfolio_copilot.situation import ASSET_KEYS
 
 
@@ -225,6 +226,23 @@ footer { display: none !important; }
 .pc-x:hover { background: var(--pc-err-soft); color: var(--pc-err); }
 .pc-x:focus-visible, #pc-modal button:focus-visible { outline: 3px solid var(--pc-short); outline-offset: 2px; }
 
+/* מטרות: בטופס ובהצעה */
+.pc-goal-name { font-weight: 700; font-size: 16px; }
+.gradio-container .pc-goal-row { padding: 12px 0 4px; border-top: 1px solid var(--pc-line); }
+.pc-goals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 16px; }
+.pc-goals .pc-stackbar { margin-top: 14px; }
+.pc-card + .pc-card:has(+ .pc-goals), .pc-goals { margin-top: 16px; }
+.pc-goals > .pc-card { margin: 0; }
+
+/* חודשים שדווחו */
+.gradio-container ul.pc-months { list-style: none; padding: 0; margin: 0 0 12px; }
+.pc-months li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 10px 0; border-bottom: 1px solid var(--pc-line); }
+.pc-month-name { flex: 1 1 180px; font-weight: 700; }
+.pc-month-actions { display: flex; gap: 8px; }
+.pc-mini { min-height: 38px; padding: 6px 14px; border: 1px solid var(--pc-edge); border-radius: 10px; background: var(--pc-card); color: var(--pc-ink); font: inherit; font-size: 14px; cursor: pointer; }
+.pc-mini:hover { border-color: var(--pc-ink); }
+.pc-mini:focus-visible { outline: 3px solid var(--pc-short); outline-offset: 2px; }
+
 /* החלון שאחרי "שמור והמשך" */
 #pc-modal { position: fixed !important; inset: 0; z-index: 1000; margin: 0; padding: 16px; background: rgba(6, 20, 16, .62); align-items: center; justify-content: center; }
 #pc-modal:not(.hide) { display: flex !important; }
@@ -327,7 +345,9 @@ def profile_html(profile: InvestorProfile) -> str:
     else:
         risk_html = _value("—", muted=True)
 
-    horizon_html = (_value(f"{profile.investment_horizon_years} שנים")
+    several = profile.has_several_goals()
+    horizon_html = (_value(f"{min(g.years for g in profile.goal_plan)} עד {profile.investment_horizon_years} שנים") if several else
+                    _value(f"{profile.investment_horizon_years} שנים")
                     if profile.investment_horizon_years else _value("—", muted=True))
 
     vehicles = _chips(profile.relevant_vehicles) if profile.relevant_vehicles else _value("—", muted=True)
@@ -348,10 +368,14 @@ def profile_html(profile: InvestorProfile) -> str:
         + _row("אופי התיק", cash_html)
         + _row("מכשירים רלוונטיים", vehicles)
         + _row("מגבלות שלי", restrictions)
+        + (_row("מטרות", _chips(map(planned_goal_text, profile.goal_plan))) if several else "")
         + (_row("יעדים", _chips(map(goal_text, profile.goals))) if profile.goals else "")
         + (_row("מקורות הכנסה", _chips(map(income_source_text, profile.income_sources)))
            if profile.income_sources else "")
         + (_row("מה קרוב בחיים", _chips(profile.life_notes)) if profile.life_notes else "")
+        + (_row("לא ידוע", _chips([PROFILE_FIELD_LABELS[f] for f in profile.unknown_fields], "pc-chip-idle"))
+           if profile.unknown_fields else "")
+        + (_row("הערה על מה שלא ידוע", _value(profile.unknown_note)) if profile.unknown_note else "")
         + "</div>" + reasoning + "</div>"
     )
 
@@ -391,17 +415,33 @@ def payslip_pair_html(own_period: str | None, partner_period: str | None) -> str
 PLANNED_CHIP = ' <span class="pc-chip pc-chip-wait">מתוכנן</span>'
 
 
+EDITED_CHIP = ' <span class="pc-chip pc-chip-idle">נערך</span>'
+
+
+def _month_actions(row: dict) -> str:
+    """שורה ב"חודשים שדווחו". הכפתורים הם HTML, ולכן הם מפעילים כפתורים נסתרים (WATCH_PAGE_JS)."""
+    month, name = esc(row["period"]), esc(month_label(row["period"]))
+    chips = (PLANNED_CHIP if row["planned"] else "") + (EDITED_CHIP if row["edited"] else "")
+    buttons = "".join(f'<button type="button" class="pc-mini" data-{action}="{month}" aria-label="{label}: {name}">{label}</button>'
+                      for action, label in (("edit", "ערוך"), ("delete", "מחק דיווח")))
+    return (f'<li><span class="pc-month-name">{name}{chips}</span><span>הופקד {_num(_amount(row["set_aside"]))}</span>'
+            f'<span class="pc-month-actions">{buttons}</span></li>')
+
+
 def salary_history_html(events: list[dict], prefix: str = "") -> str:
     head = banner_html(prefix)
+    title = '<div class="pc-card"><div class="pc-card-head"><h3>חודשים שדווחו</h3></div>'
     if not events:
-        return head + '<div class="pc-card"><div class="pc-card-head"><h3>היסטוריה</h3></div><div class="pc-empty">עדיין לא נרשמו משכורות.</div></div>'
+        return head + title + '<div class="pc-empty">עדיין לא דווח על אף חודש.</div></div>'
+    history = [history_row(e) for e in events]
     cells = ("household_net", "total_pension", "total_study_fund", "set_aside", "emergency")
     rows = "".join(
         f'<tr><td>{esc(month_label(r["period"]))}{PLANNED_CHIP if r["planned"] else ""}</td>' + "".join(f"<td>{_amount(r[k])}</td>" for k in cells) + "</tr>"
-        for r in map(history_row, events))
-    return head + ('<div class="pc-card"><div class="pc-card-head"><h3>היסטוריה</h3></div>'
+        for r in history)
+    return head + (f'{title}<ul class="pc-months">{"".join(map(_month_actions, history))}</ul>'
+                   '<details><summary>כל הפרטים בטבלה</summary>'
                    '<div class="pc-scroll"><table class="pc-table"><tr><th>חודש</th><th>נטו משותף</th><th>פנסיה</th><th>השתלמות</th>'
-                   '<th>הופקד</th><th>מזה לקרן חירום</th></tr>' + rows + "</table></div></div>")
+                   '<th>הופקד</th><th>מזה לקרן חירום</th></tr>' + rows + "</table></div></details></div>")
 
 
 # השדות ש-InvestorProfile.missing_fields() מחזיר, בסדר שהסוכן שואל עליהם
@@ -424,6 +464,25 @@ PROFILE_FIELD_LABELS = {
     "recommended_risk_level": "רמת סיכון מוצעת",
     "risk_confirmed": "אישור רמת הסיכון",
 }
+
+
+# הכותרות של תיבות הסכומים בטופס. אותן כותרות מופיעות ברשימה "לא יודע/ת אחד הנתונים?"
+FORM_LABELS = {
+    "monthly_net_income": "הכנסה נטו שלך, מכל המקורות יחד",
+    "spouse_monthly_net_income": "הכנסה נטו של בן/בת הזוג",
+    "monthly_expenses": EXPENSES_TEXT,
+    "monthly_debt_payments": DEBT_PAYMENTS_TEXT,
+    "monthly_deposit": "כמה אפשר להשקיע כל חודש",
+    "liquid_savings": "כסף נזיל וחסכונות בבנק",
+    "pension_balance": "קרן פנסיה",
+    "study_fund_balance": "קרן השתלמות",
+    "other_assets": 'נכסים אחרים (נדל"ן, רכב ועוד)',
+}
+
+
+def form_field_id(name: str) -> str:
+    """מזהה התיבה בדף, כדי שאפשר יהיה לחזור אליה מהחלון."""
+    return {"monthly_deposit": "pc-deposit"}.get(name, f"pc-field-{name}")
 
 
 def preview_label_html(unsaved: bool) -> str:
@@ -474,6 +533,19 @@ def income_source_text(source: IncomeSource) -> str:
 
 def goal_text(goal: Goal) -> str:
     return goal.description + (f", בעוד {goal.years:g} שנים" if goal.years is not None else "")
+
+
+def planned_goal_text(goal: PlannedGoal) -> str:
+    return f"{goal.description}: {goal.years} שנים, {goal.share:g}% מההפקדה"
+
+
+def goal_title_html(goal: str) -> str:
+    """כותרת השורה של מטרה בטופס."""
+    return f'<div class="pc-goal-name">{esc(goal)}</div>'
+
+
+def shares_note_html(note: str) -> str:
+    return f'<div class="pc-banner pc-banner-warn">{esc(note)}</div>' if note else ""
 
 
 DETAIL_TITLES = {"life_stage": "שלב בחיים", "goals": "יעדים", "employment_status": "מצב תעסוקתי",
@@ -538,7 +610,7 @@ def situation_html(view: dict, prefix: str = "", safety: SafetySection | None = 
             _situation_row(r, view["total"] if r["key"] in ASSET_KEYS else None) for r in section["rows"]))
         for section in view["sections"])
     if view.get("gaps"):
-        cards += _card("מה עוד חסר לתמונה מלאה", _bullets(view["gaps"]))
+        cards += _card("מה עוד חסר", _bullets(view["gaps"]))
     used = [r[k] for s in view["sections"] for r in s["rows"] for k in ("source", "added_source") if r.get(k)]
     sources = f'<div class="pc-empty">מקור הנתונים: {esc(", ".join(dict.fromkeys(used)))}</div>' if used else ""
     return banner_html(prefix) + top + f'<div class="pc-columns pc-cards">{cards}</div>' + sources
@@ -565,12 +637,23 @@ def waiting_html(message: str) -> str:
 def save_notes_html(notes: SaveNotes) -> str:
     """תוכן החלון שאחרי "שמור והמשך". ההודעה על הסיכון נכתבה על ידי המודל, ולכן היא עוברת escape.
     data-back: לאן חוזרים ב"אני רוצה לשנות"."""
-    messages = [notes.risk.message if notes.risk else None,
+    messages = [notes.zero, notes.risk.note_text() if notes.risk else None,
                 f"כמה להשקיע כל חודש: {notes.deposit}" if notes.deposit else None]
-    back = "pc-risk-level" if notes.risk else "pc-deposit"
+    if notes.risk_goals:  # ההערה אחת, והמטרות שהיא עליהן מגיעות מהקוד
+        about = ", ".join(f"{g.description} ({g.years} שנים)" for g in notes.risk_goals)
+        messages.insert(1, f"{'מדובר במטרות' if len(notes.risk_goals) > 1 else 'מדובר במטרה'}: {about}.")
+    footer = "הטופס נשמר כמו שמילאת." + ("" if notes.risk else " זו הערה בלבד ולא ייעוץ, וההחלטה שלך.")
+    back = form_field_id(notes.zero_field) if notes.zero_field else "pc-risk-level" if notes.risk else "pc-deposit"
     return (f'<div class="pc-modal-text" data-back="{back}"><h3 id="pc-modal-title">נקודה למחשבה</h3>'
             + "".join(f"<p>{esc(m)}</p>" for m in messages if m)
-            + '<div class="pc-empty">הטופס נשמר כמו שמילאת. זו הערה בלבד ולא ייעוץ, וההחלטה שלך.</div></div>')
+            + f'<div class="pc-empty">{footer}</div></div>')
+
+
+def save_buttons(notes: SaveNotes | None) -> tuple[str, str]:
+    """הכיתוב על כפתורי החלון: (נשארים, חוזרים). כשהשאלה היחידה היא על 0, הכפתורים עונים עליה."""
+    if notes and notes.zero and not notes.risk and not notes.deposit:
+        return "0 הוא נכון", "אני רוצה לתקן"
+    return "אני מבין, נשאר עם הבחירה שלי", "אני רוצה לשנות"
 
 
 NOT_COMPUTED = '<div class="pc-empty">לא חושב: חסרים נתונים (ראה "מה חסר").</div>'
@@ -662,13 +745,20 @@ def _opening(p: Proposal) -> str:
     return full + mix
 
 
-def _safety_card(s: SafetySection | None) -> str:
+NO_EMERGENCY_WHY = {"monthly_expenses": "לא ידוע לנו כמה אתה מוציא בחודש", "liquid_savings": "לא ידוע לנו כמה כסף נזיל יש לך"}
+
+
+def _safety_card(p: Proposal) -> str:
+    s = p.safety
+    why = " וגם ".join(text for field, text in NO_EMERGENCY_WHY.items() if field in p.missing)
+    out = _row("קרן חירום", "") + f'<div class="pc-empty">לא חושבה: {esc(why)}.</div>' if why else ""
+    if DEBTS_UNKNOWN_NOTE in p.notes:
+        out += f'<div class="pc-empty">{esc(DEBTS_UNKNOWN_NOTE)}</div>'
     if s is None:
-        return NOT_COMPUTED
-    out = ""
+        return out or NOT_COMPUTED
     if s.emergency_target_months is not None and s.emergency_target_amount:
         covered = s.emergency_target_amount - (s.shortfall or 0)
-        out = (f'<div class="pc-key">{"חסרים " + _num(format_money(s.shortfall)) if s.shortfall else "הקרן מלאה"}</div>'
+        out += (f'<div class="pc-key">{"חסרים " + _num(format_money(s.shortfall)) if s.shortfall else "הקרן מלאה"}</div>'
                + _track(100 * covered / s.emergency_target_amount)
                + f'<div class="pc-ends"><span>יש {_num(format_money(covered))} מתוך {_num(format_money(s.emergency_target_amount))}</span></div>'
                + _row("היעד", _value(f"{_months(s.emergency_target_months)} של הוצאות")))
@@ -700,6 +790,29 @@ def _capital_card(p: Proposal) -> str:
         for line, a in zip(lines, amounts))
     return (head + donut_html([(line.asset_class, line.percent) for line in lines], f"{c.equity_percent:g}%", "במניות")
             + f'<div class="pc-legend">{legend}</div>')
+
+
+def _goal_card(goal: GoalMix) -> str:
+    """כרטיס קטן למטרה אחת: האופק, החלק מההפקדה והתמהיל שלה."""
+    lines = [(name, goal.percents[name]) for name in ASSET_CLASSES if goal.percents[name]]
+    bar = "".join(f'<i class="{_color(name)}" style="flex:{pct:g}" title="{esc(name)}: {pct:g}%"></i>' for name, pct in lines)
+    legend = "".join(f'<div><span><span class="pc-swatch {_color(name)}"></span>{esc(name)}</span>{_num(f"{pct:g}%")}<span></span></div>'
+                     for name, pct in lines)
+    share = _num(f"{goal.share:g}%") + (f" ({_num(format_money(goal.monthly_amount))} בחודש)" if goal.monthly_amount else "")
+    target = _row("סכום היעד", _value(format_money(goal.target_amount))) if goal.target_amount else ""
+    return (f'<div class="pc-card pc-goal"><h4 class="pc-step">{esc(goal.description)}</h4>'
+            + _row("בעוד", _value("שנה אחת" if goal.years == 1 else "שנתיים" if goal.years == 2 else f"{goal.years} שנים"))
+            + _row("חלק מההפקדה", f'<span class="pc-value">{share}</span>') + target
+            + f'<div class="pc-stackbar" aria-hidden="true">{bar}</div><div class="pc-legend">{legend}</div></div>')
+
+
+def _goal_cards(p: Proposal) -> str:
+    """כרטיס לכל מטרה, מתחת לגרף ולטבלה של התמהיל הכולל. מטרה אחת: אין כרטיסים."""
+    if not p.goals:
+        return ""
+    return ('<div class="pc-card"><div class="pc-card-head"><h3>החלוקה לפי מטרה</h3></div><div class="pc-empty">'
+            "התמהיל למעלה הוא הממוצע של המטרות, לפי החלק של כל אחת בהפקדה. הדוח החודשי עובד לפיו, בלי מעקב נפרד לכל מטרה."
+            f'</div></div><div class="pc-goals">{"".join(map(_goal_card, p.goals))}</div>')
 
 
 TRACK_WHY = {
@@ -734,13 +847,14 @@ def proposal_html(p: Proposal) -> str:
         wait = ('<div class="pc-empty">עד שקרן החירום מלאה, ההפקדות הולכות קודם אליה. אחרי זה, כך:</div>'
                 if p.safety and p.safety.shortfall else "")
         deposit = _card("ההפקדה של כל חודש", wait + deposit)
-    notes = _card("כדאי לדעת", _bullets(p.notes)) if p.notes else ""
+    general = [n for n in p.notes if n != DEBTS_UNKNOWN_NOTE]  # מוצגת בכרטיס הביטחון
+    notes = _card("כדאי לדעת", _bullets(general)) if general else ""
     return ('<div class="pc-prop">' + missing + (
         f'<div class="pc-card"><div class="pc-card-head"><h3>ההצעה שלך</h3>{BASE_CHIP}</div>'
         f'<p class="pc-lead">{esc(_opening(p))}</p>'
         '<div class="pc-empty">חושב לפי הטופס והדיווחים החודשיים. ההחלטה שלך.</div></div>'
-        '<div class="pc-three">' + part("1. ביטחון", _safety_card(p.safety)) + part("2. ההון הקיים", _capital_card(p))
-        + part("3. פנסיה והשתלמות", _pension_card(p)) + "</div>") + deposit + notes + "</div>")
+        '<div class="pc-three">' + part("1. ביטחון", _safety_card(p)) + part("2. ההון הקיים", _capital_card(p))
+        + part("3. פנסיה והשתלמות", _pension_card(p)) + "</div>") + deposit + _goal_cards(p) + notes + "</div>")
 
 
 # --- למה דווקא ההצעה הזאת: ההתאמה האישית (adjustments.py) ---

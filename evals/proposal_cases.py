@@ -30,12 +30,30 @@ class Case:
     replace_base: bool = False        # True: הפרופיל הוא רק מה שב-profile (בלי BASE)
 
 
+def goals(*parts):
+    """כמה מטרות: (שם, שנים, חלק מההפקדה). האופק הכללי הוא הארוך ביותר, כמו שהטופס שומר."""
+    return dict(goal_plan=[dict(description=n, years=y, share=s) for n, y, s in parts],
+                investment_horizon_years=max(y for _, y, _ in parts))
+
+
 # מפתחות אפשריים ב-expect:
 #   mix: (US, WLD, GOV, CORP, MM) | equity: אחוז מניות סופי | pension: מסלול
 #   emergency_months, shortfall, months_to_fill, surplus | debt_ratio, reduce_debt (True/False)
 #   no_capital: True (אין תמהיל) | no_safety: True | missing: שדות שחייבים להופיע ב-missing
+#   goals: התמהיל של כל מטרה, לפי הסדר ([] = מטרה אחת, בלי פירוט)
 #   reason / note / step: טקסט שחייב להופיע בנימוקים / בהערות / בצעדים
 CASES = [
+    # ---------- כמה מטרות: תמהיל לכל אופק, וממוצע לפי החלק בהפקדה ----------
+    Case("שתי מטרות 50/50: 5 ו-30 שנה", goals(("קניית דירה", 5, 50), ("עצמאות כלכלית", 30, 50)), dict(
+        goals=[(20, 20, 21, 21, 18), BASE_MIX], mix=(26.25, 26.25, 16.625, 16.625, 14.25), equity=52.5,
+        shortfall=0, pension="100% מנייתי", reason="הממוצע של התמהילים")),
+    Case("שתי מטרות 70/30: 5 ו-30 שנה", goals(("קניית דירה", 5, 70), ("עצמאות כלכלית", 30, 30)), dict(
+        goals=[(20, 20, 21, 21, 18), BASE_MIX], mix=(23.75, 23.75, 18.375, 18.375, 15.75), equity=47.5)),
+    Case("שתי מטרות, גיל 70 אגרסיבי (תקרה 40 לכל מטרה)", {
+        **goals(("קניית דירה", 5, 50), ("חיסכון לילדים", 30, 50)), "age": 70, "recommended_risk_level": "אגרסיבי"}, dict(
+        goals=[(20, 20, 21, 21, 18)] * 2, mix=(20, 20, 21, 21, 18), equity=40, reason="תקרת הגיל")),
+    Case("מטרה אחת: בלי פירוט לפי מטרה", {}, dict(goals=[], mix=BASE_MIX)),
+
     # ---------- תמהיל לפי גיל, סיכון ואופק ----------
     Case("בסיס: 35, מאוזן, אופק 20", {}, dict(
         mix=BASE_MIX, equity=65, pension="100% מנייתי", emergency_months=6, shortfall=0, surplus=0)),

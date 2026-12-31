@@ -5,6 +5,7 @@
 
 expect:
   {"field": value}          השדה צריך להיות בדיוק הערך הזה
+                            (בשדה רשימה, כמו employment_status: הרשימה צריכה להכיל אותו)
   {"field": UNKNOWN}        השדה נשאר ריק ונרשם ב-unknown_fields ("לא יודע")
   {"field": UNCHANGED}      השדה לא השתנה ולא סומן "לא יודע" (תשובה לא ברורה)
 rejected_in_code: השדה חייב להגיע ל-update_profile ולהידחות שם (ב-rejected), לא רק להישאר ריק.

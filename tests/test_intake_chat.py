@@ -6,12 +6,12 @@ import pytest
 pytest.importorskip("gradio")
 
 from test_flow_interview import new_store
-from test_intake import FORM, filled, save_with, submit
+from test_intake import FORM, filled, save_with, submit, as_boxes
 from test_suggest_adjustments import FakeLLM
 
 from portfolio_copilot import agent
 from portfolio_copilot import app as appmod
-from portfolio_copilot.intake import (CHAT_SUMMARY_REPLY, FORM_FIELDS, MAX_CHAT_MESSAGES, IntakeDetails, apply_details,
+from portfolio_copilot.intake import (CHAT_SUMMARY_REPLY, MAX_CHAT_MESSAGES, IntakeDetails, apply_details,
                                       apply_form, chat_reply, details_token, details_warnings, messages_left,
                                       without_save_claims)
 from portfolio_copilot.proposal import build_proposal
@@ -21,7 +21,7 @@ from portfolio_copilot.schemas import InvestorProfile
 EMPTY = {"life_stage": None, "goals": [], "employment_status": [], "income_sources": [], "life_notes": [], "no_buy": []}
 QUESTION = {**EMPTY, "reply": "בעוד כמה זמן המעבר?", "done": False, "no_buy": ["מניות ארה\"ב"]}
 SUMMARY = {**EMPTY, "reply": "הבנתי. נכון?", "done": True, "no_buy": ["מניות ארה\"ב", "tsla"], "life_notes": ["מעבר דירה בעוד שנתיים"]}
-BOXES = [FORM[f] for f in FORM_FIELDS]
+BOXES = as_boxes(FORM)
 
 
 def answers(monkeypatch, answer):

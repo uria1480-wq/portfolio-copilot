@@ -16,7 +16,9 @@ from portfolio_copilot import agent
 from portfolio_copilot import app as appmod
 from portfolio_copilot.agent_tools import tool_specs
 from portfolio_copilot.db import Store
+from portfolio_copilot.intake import GOAL_FIELDS
 from portfolio_copilot.schemas import InvestorProfile
+from portfolio_copilot.ui import form_field_id
 
 names = lambda specs: {t["function"]["name"] for t in specs}
 
@@ -125,8 +127,9 @@ FIELD_LABELS = {
     "monthly_expenses": "הוצאות חודשיות, בלי החזרי הלוואות ומשכנתא",
     "monthly_debt_payments": "החזרי הלוואות ומשכנתא בחודש", "liquid_savings": "כסף נזיל וחסכונות בבנק",
     "pension_balance": "קרן פנסיה", "study_fund_balance": "קרן השתלמות", "other_assets": 'נכסים אחרים (נדל"ן, רכב ועוד)',
-    "investment_goal": "יעד", "investment_horizon_years": "בעוד כמה שנים תצטרך את הכסף",
-    "recommended_risk_level": "רמת סיכון", "unknown_fields": "מה אני לא יודע/ת"}
+    "investment_goal": "המטרות שלך", "goal_other": "מה היעד?",
+    "recommended_risk_level": "רמת סיכון", "unknown_fields": "מה לא ידוע לי",
+    "unknown_note": "רוצה להוסיף משהו? (לא חובה)"}
 
 
 def live_step(demo, source):
@@ -138,7 +141,10 @@ def live_step(demo, source):
 @pytest.mark.parametrize("field", [f for f in appmod.FORM_FIELDS if f != "monthly_deposit"])
 def test_every_form_field_updates_card_and_deposit_in_one_step(field):
     demo, *_ = built_demo()
-    source, box = component(demo, FIELD_LABELS[field]), component(demo, "כמה אפשר להשקיע כל חודש")
+    # תיבות המטרות חוזרות באותה כותרת לכל מטרה, ולכן מזוהות לפי elem_id
+    source = (next(b for b in demo.blocks.values() if getattr(b, "elem_id", None) == form_field_id(field))
+              if field in GOAL_FIELDS else component(demo, FIELD_LABELS[field]))
+    box = component(demo, "כמה אפשר להשקיע כל חודש")
     step = live_step(demo, source)
     card = next(b for b in demo.blocks.values() if "התקדמות ההיכרות" in str(getattr(b, "value", "")))
     assert demo.fns[step["id"]].fn.__name__ == "refresh_form" and step["trigger_mode"] == "always_last"

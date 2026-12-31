@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("gradio")
 
 from test_flow_interview import new_store
-from test_intake import ANSWER, FORM, submit
+from test_intake import ANSWER, FORM, submit, as_boxes
 from test_suggest_adjustments import FakeLLM
 from test_wiring import built_demo, button, clicks, followers, run
 
@@ -20,7 +20,7 @@ from portfolio_copilot import app as appmod
 from portfolio_copilot.agent_tools import run_tool, tool_specs
 from portfolio_copilot.intake import DEPOSIT_ABOVE_SURPLUS, FORM_FIELDS
 from portfolio_copilot.proposal import build_proposal
-from portfolio_copilot.risk_fit import (CHOICE_KEY, DEPOSIT_KEY, SaveNotes, RISK_FIT_LONG_HORIZON_YEARS, RISK_FIT_PROMPT,
+from portfolio_copilot.risk_fit import (CLOSING, CHOICE_KEY, DEPOSIT_KEY, SaveNotes, RISK_FIT_LONG_HORIZON_YEARS, RISK_FIT_PROMPT,
                                         RISK_FIT_SHORT_HORIZON_YEARS, RiskFit, check_risk_fit, data_hash, is_kept,
                                         keep_choice, risk_fit_enabled, risk_fit_note, should_check)
 from portfolio_copilot.schemas import InvestorProfile
@@ -36,7 +36,7 @@ def profile(risk="שמרני", years=40, goal="פנסיה ופרישה", **kw):
 
 def answer(**kw) -> str:
     return json.dumps({"mismatch": "strong", "direction": "too_conservative", "essential_need": False,
-                       "message": "האופק ארוך, ואולי כדאי לחשוב שוב. ההחלטה שלך.", **kw}, ensure_ascii=False)
+                       "message": "האופק ארוך, ואולי כדאי לחשוב שוב.", **kw}, ensure_ascii=False)
 
 
 def check(content, p=None):
@@ -88,6 +88,34 @@ def test_any_failure_returns_none(content):
     assert check(content)[0] is None
 
 
+JSON_IN_MESSAGE = '{"mismatch": "strong", "direction": "too_conservative", "essential_need": false, "goals": []}'
+
+
+@pytest.mark.parametrize("message", [
+    JSON_IN_MESSAGE, f"האופק ארוך {JSON_IN_MESSAGE}", "האופק ארוך }", "האופק ארוך, direction זהיר", "Goals: פרישה",
+    "האופק ארוך, too_conservative"])
+def test_schema_inside_the_message_is_rejected_and_never_shown(message, monkeypatch):
+    """נמצא בהרצה מול Gemini: ההודעה הכילה את כל ה-JSON."""
+    assert check(answer(message=message))[0] is None
+    store, uid = new_store()
+    monkeypatch.setattr(agent, "client", FakeLLM(answer(message=message)))
+    status, *_ = submit(store, uid, **RISKY)
+    assert appmod.make_save_notes_handler(store, uid)(status) == appmod.NO_NOTES
+
+
+@pytest.mark.parametrize("message", ["האופק ארוך, ואין האמור ייעוץ.", "זו אינה המלצה ייעוצית.", "לא יעוץ.", "בלי המלצות."])
+def test_disclaimer_by_the_model_is_rejected(message):
+    assert check(answer(message=message))[0] is None
+
+
+@pytest.mark.parametrize("message", ["האופק ארוך.", "האופק ארוך"])
+def test_code_adds_the_same_closing_once(message):
+    page = save_notes_html(SaveNotes(risk=fit(message=message), keys={}))
+    assert f"<p>האופק ארוך. {CLOSING}</p>" in page and CLOSING == "ההחלטה שלך, ואין כאן ייעוץ."
+    assert page.count("ייעוץ") == page.count("ההחלטה שלך") == 1
+    assert "ולא ייעוץ" in save_notes_html(SaveNotes(deposit="x", keys={}))  # בלי הערת סיכון: כמו קודם
+
+
 def test_message_limit_is_inclusive():
     assert check(answer(message="א" * 240))[0] is not None
 
@@ -103,7 +131,8 @@ def test_user_text_cannot_close_the_data_block():
 
 
 def test_prompt_rules():
-    for rule in ("ההחלטה תמיד של המשתמש", "לא ייעוץ", "אל תמליץ על מוצר", "אל תציין תשואות", "טון עדין"):
+    for rule in ("ההחלטה תמיד של המשתמש", "בלי הסתייגות", "אל תציע מוצר", "אל תציין תשואות", "טון עדין",
+                 "חשופה לסיכון", "בדוק את הכתיב", "מספיק שמטרה אחת לא מתאימה", "בלי JSON", "unknown_fields"):
         assert rule in RISK_FIT_PROMPT
 
 
@@ -159,7 +188,7 @@ def test_note_after_save_then_keep(monkeypatch):
     before, proposal = store.load_profile(uid), run_tool("get_proposal", {}, store, uid, store.load_profile(uid))
     ask = appmod.make_save_notes_handler(store, uid)
 
-    card, html, key = ask(status)
+    card, html, key, *_ = ask(status)
     assert card["visible"] is True and "אולי כדאי לחשוב שוב" in html and key == {CHOICE_KEY: data_hash(before)}
     assert not isinstance(appmod.next_tab(status, key), appmod.gr.Tabs)  # נשארים מול ההערה
     assert appmod.make_keep_choice_handler(store, uid)(key) == appmod.NO_NOTES
@@ -174,7 +203,7 @@ def test_failure_or_no_mismatch_continues_as_usual(monkeypatch, content):
     store, uid = new_store()
     monkeypatch.setattr(agent, "client", FakeLLM(content))
     status, *_ = submit(store, uid, **RISKY)
-    card, html, key = appmod.make_save_notes_handler(store, uid)(status)
+    card, html, key, *_ = appmod.make_save_notes_handler(store, uid)(status)
     assert card["visible"] is False and html == "" and appmod.next_tab(status, key).selected == "picture"
 
 
@@ -246,7 +275,7 @@ def test_deposit_above_what_is_left_uses_the_same_window(monkeypatch):
                  investment_goal="קניית דירה")
     status, *_ = submit(store, uid, **typed)
     ask = appmod.make_save_notes_handler(store, uid)
-    modal, html, keys = ask(status)
+    modal, html, keys, *_ = ask(status)
     assert modal["visible"] is True and DEPOSIT_ABOVE_SURPLUS in html and 'data-back="pc-deposit"' in html
     assert list(keys) == [DEPOSIT_KEY] and fake.calls == []
     appmod.make_keep_choice_handler(store, uid)(keys)
@@ -329,7 +358,7 @@ def save_page(monkeypatch, risk, text, details=NOTES_ONLY, read_first=False):
     [save] = clicks(demo, button(demo, "שמור והמשך"))
     values = {**FORM, **REPORTED, "life_stage_text": text}
     form = step_of(demo, save, "save")["inputs"][-len(FORM_FIELDS) - 1:]
-    page = Page(demo, dict(zip(form, [*(values[f] for f in FORM_FIELDS), False], strict=True)))
+    page = Page(demo, dict(zip(form, [*as_boxes(values), False], strict=True)))
     page.card, page.save = by_id(demo, "pc-modal")._id, save
     if read_first:
         page.click(blur_step(demo))

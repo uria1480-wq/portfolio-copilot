@@ -35,8 +35,9 @@ def test_partial_profile_shows_empty_fields_as_dash():
     assert "holdings" not in r and "gemel" not in r  # אין יותר שורות תיק וגמל
     assert view["total"] is None
     gaps = " ".join(view["gaps"])
-    assert "כסף נזיל" in gaps and "קרן פנסיה" in gaps and "החזקות" not in gaps
-    assert "הכנסה נטו" not in gaps  # נאספה בראיון
+    assert "בלי ההוצאות לא ניתן לחשב קרן חירום" in gaps and "הכסף הנזיל" in gaps
+    assert "קרן פנסיה" not in gaps and "נכסים אחרים" not in gaps  # לא משפיעים על ההצעה
+    assert "בלי ההכנסה" not in gaps  # נאספה בראיון
 
 
 def test_full_profile_shows_all_values_with_interview_source():
@@ -51,7 +52,7 @@ def test_full_profile_shows_all_values_with_interview_source():
     assert r["spouse_monthly_net_income"]["display"] == "₪11,000"
     assert r["investment_horizon_years"]["display"] == "12 שנים" and r["marital_status"]["display"] == "נשוי"
     assert view["total"] == 45000 + 210000 + 60000 + 15000
-    assert view["gaps"] == []  # כל שדות הראיון ידועים
+    assert view["gaps"] == ["בלי רמת סיכון לא ניתן לבנות את חלוקת ההשקעה."]  # כל שאר השדות ידועים
 
 
 def test_unknown_is_dash_not_zero_and_none_is_zero():

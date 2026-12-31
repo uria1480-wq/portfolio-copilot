@@ -17,7 +17,7 @@ from portfolio_copilot import agent
 from portfolio_copilot import app as appmod
 from portfolio_copilot.agent_tools import run_profile_tool
 from portfolio_copilot.db import Store
-from portfolio_copilot.intake import (DEPOSIT_ABOVE_SURPLUS, FORM_FIELDS, IntakeDetails, amounts_in_text, apply_details,
+from portfolio_copilot.intake import (DEPOSIT_ABOVE_SURPLUS, FORM_FIELDS, GOAL_CHOICES, GOAL_OTHER, IntakeDetails, goal_field, amounts_in_text, apply_details,
                                       apply_form, deposit_field, deposit_is_manual, suggested_monthly_deposit,
                                       details_messages, details_token, details_warnings, extract_details, form_values, preview_profile, texts_for_llm,
                                       years_in_text)
@@ -30,7 +30,19 @@ FORM = dict(age=25, life_stage_text=None, marital_status="רווק", children_co
             monthly_net_income=6000, monthly_expenses=4000, monthly_deposit=800, liquid_savings=20000,
             monthly_debt_payments=0, pension_balance=None, study_fund_balance=0, other_assets=0,
             investment_goal="קניית דירה", investment_horizon_years=8, recommended_risk_level="מאוזן",
-            unknown_fields=["pension_balance"])
+            unknown_fields=["pension_balance"], unknown_note=None)
+
+
+def as_boxes(values: dict) -> list:
+    """הערכים לפי סדר תיבות הטופס. יעד אחד ואופק (כמו בפרופיל) נכתבים בתיבות של אותה מטרה, כמו שהמשתמש ממלא."""
+    values, goal = dict(values), values.get("investment_goal")
+    if isinstance(goal, str):
+        box = goal if goal in GOAL_CHOICES else GOAL_OTHER
+        values.update({"investment_goal": [box], "goal_other": goal if box == GOAL_OTHER else None,
+                       goal_field(box, "years"): values.get("investment_horizon_years"), goal_field(box, "share"): "100"})
+    return [values.get(f) for f in FORM_FIELDS]
+
+
 TEXT = "משרת סטודנט ב-4,500 קבוע, ועסק קטן לתיקון מחשבים שמכניס 1.5 אלף, משתנה. מתחתן בעוד שנה"
 ANSWER = {"life_stage": "סטודנט", "goals": [], "employment_status": ["סטודנט/ית"],
           "income_sources": [
@@ -136,7 +148,7 @@ def test_form_values_round_trip():
 # ---------- מה נשלח ל-LLM ----------
 def test_only_written_text_goes_to_the_llm():
     assert texts_for_llm(FORM) == {} and texts_for_llm({**FORM, "employment_status": THREE}) == {}
-    assert texts_for_llm({**FORM, "life_stage_text": "סטודנט ", "investment_goal": "דירה וגם פנסיה"}) == {
+    assert texts_for_llm({**FORM, "life_stage_text": "סטודנט ", "investment_goal": [GOAL_OTHER], "goal_other": "דירה וגם פנסיה"}) == {
         "שלב בחיים": "סטודנט", "יעד": "דירה וגם פנסיה"}
 
 
@@ -237,12 +249,12 @@ def test_agent_tool_accepts_several_statuses():
 # ---------- דרך ה-handlers של הממשק ----------
 def submit(store, uid, **kw):
     values = {**FORM, **kw}
-    out = appmod.make_save_handler(store, uid)("", None, None, None, [], *[values[f] for f in FORM_FIELDS], False)
+    out = appmod.make_save_handler(store, uid)("", None, None, None, [], *as_boxes(values), False)
     return out[0], *out[8:]  # (הודעה, *תצוגות הפרופיל)
 
 
 def boxes(**kw):
-    return [{**FORM, **kw}[f] for f in FORM_FIELDS]
+    return as_boxes({**FORM, **kw})
 
 
 def save_with(store, uid, token, text=None, chat=None, read_texts=None, **kw):
@@ -348,7 +360,7 @@ def money(net="10,000", expenses="6,000", debts="0", status="רווק", spouse=N
 
 def deposit_args(**kw):
     values = money(**kw)
-    return [values.get(f) for f in FORM_FIELDS]
+    return as_boxes(values)
 
 
 def live():
@@ -445,7 +457,7 @@ def test_page_load_uses_the_saved_manual_mark(saved, by_user, unknown, debts, sh
     store, uid = new_store()
     store.save_profile(uid, filled().model_copy(update={
         "monthly_deposit": saved, "deposit_manual": by_user, "unknown_fields": unknown, "monthly_debt_payments": debts}))
-    *form, is_manual, note, reset = appmod.make_form_load_handler(store, uid)()
+    *form, is_manual, note, reset = appmod.make_form_load_handler(store, uid)()[:len(FORM_FIELDS) + 3]  # אחריהם: תצוגת המטרות
     assert dict(zip(FORM_FIELDS, form))["monthly_deposit"]["value"] == shown
     assert is_manual is manual and reset["visible"] is manual and note
 
@@ -454,10 +466,10 @@ def test_manual_mark_is_saved_with_the_form():
     store, uid = new_store()
     save = lambda *form: appmod.make_save_handler(store, uid)("", None, None, None, [], *form)
     for by_user in (True, False):
-        save(*[FORM[f] for f in FORM_FIELDS], by_user)
+        save(*as_boxes(FORM), by_user)
         assert store.load_profile(uid).deposit_manual is by_user
     unknown = {**FORM, "monthly_deposit": None, "unknown_fields": ["monthly_deposit", "pension_balance"]}
-    save(*[unknown[f] for f in FORM_FIELDS], True)
+    save(*as_boxes(unknown), True)
     assert store.load_profile(uid).deposit_manual is False
 
 
@@ -504,10 +516,10 @@ def test_deposit_set_in_chat_counts_as_manual():
 # ---------- כרטיס הסיכום מתעדכן בזמן המילוי, בלי לשמור ----------
 def panel_of(store, uid, manual=False, **kw):
     values = {**FORM, **kw}
-    return appmod.make_live_form_handlers(store, uid)[0](manual, *[values.get(f) for f in FORM_FIELDS])[-1]
+    return appmod.make_live_form_handlers(store, uid)[0](manual, *as_boxes(values))[-1]
 
 
-EMPTY_FORM = dict.fromkeys(FORM_FIELDS)
+EMPTY_FORM = dict.fromkeys((*FORM_FIELDS, "investment_horizon_years"))
 PREVIEW, SAVED = "תצוגה מקדימה. עדיין לא נשמר.", ">נשמר<"
 
 
@@ -519,7 +531,7 @@ def test_preview_does_not_write_or_change_the_saved_profile():
     preview = preview_profile(saved, {**FORM, "age": "41", "employment_status": ["שכיר/ה"], "monthly_deposit": "900"})
     assert (preview.age, preview.employment_status) == (41, ["שכיר/ה"]) and saved == before
     refresh_form, edit, reset = appmod.make_live_form_handlers(store, uid)
-    args = [{**FORM, "age": "41"}[f] for f in FORM_FIELDS]
+    args = as_boxes({**FORM, "age": "41"})
     for out in (refresh_form(False, *args), edit(True, *args), reset(*args)):
         assert PREVIEW in out[-1] and "גיל 41" in out[-1]
     assert store.load_profile(uid) == before and store.conn.total_changes == changes
@@ -530,7 +542,7 @@ def test_preview_does_not_write_or_change_the_saved_profile():
     ("spouse_monthly_net_income", "5,000", {"marital_status": "נשוי"}), ("employment_status", ["שכיר/ה"], {}),
     ("monthly_net_income", "9,000", {}), ("monthly_expenses", "4,000", {}), ("monthly_debt_payments", "0", {}),
     ("liquid_savings", "10", {}), ("pension_balance", "10", {}), ("study_fund_balance", "10", {}),
-    ("other_assets", "0", {}), ("investment_goal", "לימודים", {}), ("investment_horizon_years", "7", {}),
+    ("other_assets", "0", {}), ("investment_goal", "לימודים", {}), ("investment_horizon_years", "7", {"investment_goal": "לימודים"}),
     ("recommended_risk_level", "מאוזן", {}), ("unknown_fields", ["pension_balance"], {})])
 def test_every_field_updates_the_card(field, value, base):
     store, uid = new_store()

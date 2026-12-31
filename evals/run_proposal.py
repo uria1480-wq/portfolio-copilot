@@ -26,6 +26,7 @@ def actual_values(p) -> dict:
     safety, capital = p.safety, p.capital
     return {
         "mix": tuple(line.percent for line in capital.allocation) if capital else None,
+        "goals": [tuple(g.percents[name] for name in ASSET_CLASSES) for g in p.goals],
         "equity": capital.equity_percent if capital else None,
         "pension": p.pension.pension_track if p.pension else None,
         "emergency_months": safety.emergency_target_months if safety else None,
@@ -46,6 +47,8 @@ def actual_values(p) -> dict:
 def check(key, expected, actual) -> bool:
     if key == "mix":
         return actual is not None and all(close(e, a) for e, a in zip(expected, actual))
+    if key == "goals":
+        return len(expected) == len(actual) and all(check("mix", e, a) for e, a in zip(expected, actual))
     if key in ("equity", "shortfall", "surplus", "debt_ratio"):
         return close(expected, actual)
     if key == "missing":

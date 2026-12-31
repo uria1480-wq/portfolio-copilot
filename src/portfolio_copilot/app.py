@@ -11,18 +11,20 @@ from portfolio_copilot.adjustments import (adjustment_view, adjustments_enabled,
 from portfolio_copilot.agent import (chat_step, check_risk_choice, intake_chat, read_intake_text, read_payslip,
                                      suggest_proposal_adjustments)
 from portfolio_copilot.db import ALL_HISTORY, Store
-from portfolio_copilot.intake import (FORM_FIELDS, GOAL_CHOICES, MAX_CHAT_MESSAGES, MAX_FREE_TEXT, TEXTS_DONE_KEY, apply_details,
+from portfolio_copilot.intake import (FORM_FIELDS, GOAL_BOXES, GOAL_FIELDS, GOAL_OTHER, MAX_GOAL_TEXT, goal_field,
+                                      selected_goals, shares_note, split_shares, MAX_CHAT_MESSAGES, MAX_FREE_TEXT, TEXTS_DONE_KEY, apply_details,
                                       details_token, only_new, remove_detail,
                                       apply_form, deposit_field, deposit_is_manual, form_is_unsaved, details_warnings, form_values, messages_left, preview_profile, texts_for_llm)
-from portfolio_copilot.monthly import (can_report, default_savings_percent, emergency_deposited, is_planned,
-                                       is_too_old, month_choices, monthly_report)
+from portfolio_copilot.monthly import (can_report, default_savings_percent, delete_report, edit_report,
+                                       emergency_deposited, is_planned, is_too_old, month_choices, monthly_report,
+                                       report_inputs)
 from portfolio_copilot.proposal import build_proposal
 from portfolio_copilot.risk_fit import keep_choice, save_notes
-from portfolio_copilot.schemas import (CHILDREN_STATUSES, DEBT_PAYMENTS_TEXT, EMPLOYMENT_OPTIONS, EXPENSES_TEXT, MARITAL_OPTIONS, MAX_LIFE_STAGE_TEXT, 
-                                       PARTNERED_STATUSES, UNKNOWN_ALLOWED, InvestorProfile, current_month)
+from portfolio_copilot.schemas import (CHILDREN_STATUSES, MAX_GOALS, EMPLOYMENT_OPTIONS, MARITAL_OPTIONS, MAX_LIFE_NOTE_LENGTH,
+                                       MAX_LIFE_STAGE_TEXT, PARTNERED_STATUSES, UNKNOWN_BOXES, InvestorProfile, current_month)
 from portfolio_copilot.situation import load_situation, with_reports
-from portfolio_copilot.ui import (CSS, PROFILE_FIELD_LABELS, adjustments_html, banner_html, deposit_note_html, details_html,
-                                  form_errors_html, hero_html, intake_progress_html, month_label,
+from portfolio_copilot.ui import (CSS, FORM_LABELS, adjustments_html, form_field_id, save_buttons, banner_html, deposit_note_html, details_html,
+                                  form_errors_html, goal_title_html, shares_note_html, hero_html, intake_progress_html, month_label,
                                   monthly_report_html, payslip_gap_html, payslip_pair_html,
                                   payslip_status_html, preview_label_html, profile_html, proposal_html, save_notes_html, waiting_html, salary_history_html,
                                   situation_html, supported)
@@ -161,6 +163,7 @@ def make_intake_chat_handler(store: Store, user_id: int):
 # ---------- "שמור והמשך" ----------
 SAVE_LABEL, CHECKING_LABEL = "שמור והמשך", "בודק..."
 SAVE_ID, REMOVE_ID, MODAL_ID, RISK_LEVEL_ID = "pc-save", "pc-remove", "pc-modal", "pc-risk-level"
+EDIT_ID, DELETE_ID, MONTH_FORM_ID, DELETE_ASK_ID = "pc-edit", "pc-delete", "pc-month-form", "pc-delete-ask"
 # הכפתור ננעל כבר בדפדפן, לפני התשובה מהשרת, ויחד עם הלחיצה נשלח מזהה הכרטיס שהמשתמש ראה באותו רגע
 START_SAVE_JS = """() => {
     document.getElementById("%s").disabled = true;
@@ -203,17 +206,18 @@ def form_is_saved(status_html: str) -> bool:
     return status_html == banner_html(FORM_SAVED_MSG)
 
 
-NO_NOTES = (gr.update(visible=False), "", None)
+NO_NOTES = (gr.update(visible=False), "", None, gr.skip(), gr.skip())
 
 
 def make_save_notes_handler(store: Store, user_id: int):
-    """אחרי כל שמירה תקינה: האם יש הערה לחלון. מחזיר (החלון, התוכן, מה לסמן אם נשארים עם הבחירה, או None)."""
+    """אחרי כל שמירה תקינה: האם יש הערה לחלון. מחזיר (החלון, התוכן, מה לסמן אם נשארים עם הבחירה, או None,
+    הכיתוב על שני הכפתורים)."""
     def check(status_html):
         if not form_is_saved(status_html):
             return NO_NOTES
         profile = current_profile(store, user_id)
         notes = save_notes(profile, build_proposal(profile), store, user_id, check_risk_choice)
-        return (gr.update(visible=True), save_notes_html(notes), notes.keys) if notes else NO_NOTES
+        return (gr.update(visible=True), save_notes_html(notes), notes.keys, *save_buttons(notes)) if notes else NO_NOTES
 
     return check
 
@@ -283,12 +287,18 @@ WATCH_PAGE_JS = """() => {
         }
     });
     document.addEventListener("click", (e) => {
-        const item = e.target.closest?.("[data-remove]");
-        if (!item) return;
-        window.pcRemove = item.dataset.remove;
-        document.getElementById("%s").click();
+        const item = e.target.closest?.("[data-remove]"), month = e.target.closest?.("[data-edit], [data-delete]");
+        if (item) {
+            window.pcRemove = item.dataset.remove;
+            document.getElementById("%s").click();
+        }
+        if (month) {
+            window.pcMonth = month.dataset.edit ?? month.dataset.delete;
+            document.getElementById(month.dataset.edit ? "%s" : "%s").click();
+        }
     });
-}""" % (MODAL_ID, REMOVE_ID)
+}""" % (MODAL_ID, REMOVE_ID, EDIT_ID, DELETE_ID)
+MONTH_JS = "() => [window.pcMonth]"
 REMOVE_JS = "(_, ...rest) => [window.pcRemove, ...rest]"
 # לאן חוזרים נקרא לפני שהחלון נסגר, ורק אחרי הסגירה גוללים ומעבירים פוקוס
 REMEMBER_BACK_JS = """() => { window.pcBack = document.querySelector("#%s [data-back]")?.dataset.back; return []; }""" % MODAL_ID
@@ -337,7 +347,7 @@ def make_form_sync_handler(store: Store, user_id: int):
 # האירוע input של Gradio נשלח רק בהקשת תו, ולא במחיקה, בהדבקה או במקלדת של טלפון. האירוע של הדפדפן נשלח בכל
 # עריכה של המשתמש, ולא כשהקוד ממלא את התיבה. לכן הוא שומר את הערך שהוקלד, וה-change שאחריו נחשב עריכה רק אם זה הערך שבתיבה. סימון בלי ערך היה נשאר תלוי
 # אחרי עריכה שלא שינתה כלום, והעדכון הבא של הקוד היה נחשב ידני ועוצר את החישוב
-DEPOSIT_BOX_ID = "pc-deposit"
+DEPOSIT_BOX_ID = form_field_id("monthly_deposit")
 WATCH_DEPOSIT_JS = """() => {
     let before = null;
     const inBox = (e) => e.target.closest?.("#%s");
@@ -392,8 +402,37 @@ def make_live_form_handlers(store: Store, user_id: int):
     return refresh_form, edit_deposit, reset_deposit
 
 
+# ---------- המטרות בטופס: החלוקה והבדיקה ב-intake.py, וכאן רק מה שמוצג ----------
+GOAL_INPUTS = ("investment_goal", *GOAL_FIELDS)
+SHARE_FIELDS = tuple(goal_field(g, "share") for g in GOAL_BOXES)
+
+
+def _goal_views(values: dict, force: bool) -> tuple:
+    """(שורה לכל מטרה, תיבות החלק, תיבת "אחר", כפתור "חלק שווה", האזהרה על הסכום)."""
+    chosen, shares = selected_goals(values), split_shares(values, force)
+    several = len(chosen) > 1
+    values = {**values, **{f: None for f in SHARE_FIELDS}, **{goal_field(g, "share"): s for g, s in shares.items()}}
+    return (*(gr.update(visible=g in chosen) for g in GOAL_BOXES),
+            *(gr.update(value=_box_value(values[f]), visible=several) for f in SHARE_FIELDS),
+            gr.update(visible=GOAL_OTHER in chosen), gr.update(visible=several), shares_note_html(shares_note(values)))
+
+
+def show_goals(*form):
+    """אחרי סימון או ביטול של מטרה. חלוקה שלמה (למשל זו שנטענה עכשיו) נשארת, ואחרת החלוקה חוזרת להיות שווה."""
+    return _goal_views(dict(zip(GOAL_INPUTS, form)), force=False)
+
+
+def split_equally(*form):
+    return _goal_views(dict(zip(GOAL_INPUTS, form)), force=True)
+
+
+def check_shares(*form):
+    return shares_note_html(shares_note(dict(zip(GOAL_INPUTS, form))))
+
+
 def make_form_load_handler(store: Store, user_id: int):
-    """טעינת הדף: (*ערכי הטופס, ידני, הסבר, כפתור). הכול באירוע אחד, כדי שהסכום השמור לא יוחלף לפני שידוע שהוא ידני."""
+    """טעינת הדף: (*ערכי הטופס, ידני, הסבר, כפתור, *שורות המטרות, "חלק שווה", אזהרה). הכול באירוע אחד, כדי שהסכום השמור לא
+    יוחלף לפני שידוע שהוא ידני. הדף נבנה מהפרופיל שהיה בעליית השרת, ולכן גם מה שמוצג מהמטרות מתעדכן כאן."""
     form_refresh = make_form_refresh_handler(store, user_id)
 
     def load():
@@ -403,7 +442,11 @@ def make_form_load_handler(store: Store, user_id: int):
         updates = form_refresh()
         if not manual:
             updates[FORM_FIELDS.index("monthly_deposit")] = box
-        return *updates, manual, *rest
+        views = _goal_views(values, force=False)
+        rows, shares, (other, equal_btn, note) = views[:len(GOAL_BOXES)], views[len(GOAL_BOXES):-3], views[-3:]
+        for field, view in zip((*SHARE_FIELDS, "goal_other"), (*shares, other)):
+            updates[FORM_FIELDS.index(field)] = {**updates[FORM_FIELDS.index(field)], **view}
+        return *updates, manual, *rest, *rows, equal_btn, note
 
     return load
 
@@ -439,7 +482,7 @@ def make_refresh_handler(store: Store, user_id: int):
     """מה שמשתנה אחרי שמירה, שיחה או דיווח: (תמונת המצב, היסטוריית הדיווחים)."""
     def refresh():
         return (situation_html(current_situation(store, user_id), safety=current_safety(store, user_id)),
-                salary_history_html(store.list_salary_events(user_id, HISTORY_ROWS)))
+                salary_history_html(store.list_salary_events(user_id, ALL_HISTORY)))
 
     return refresh
 
@@ -505,7 +548,6 @@ def make_reject_handler(store: Store, user_id: int):
 
 # ---------- ניהול חודשי ----------
 PERCENT_MODE, FIXED_MODE = "אחוז מהנטו", "סכום קבוע בשקלים"
-HISTORY_ROWS = 24  # שנה קדימה ועוד שנה אחורה
 AMOUNT_MODES = {PERCENT_MODE: "percent", FIXED_MODE: "fixed"}
 AMOUNT_LABEL = "אחוז מהנטו שלך (או מהנטו המשותף, אם הוזן נטו בן/בת הזוג), או סכום בשקלים"
 PARTNER_COMPONENTS = 4  # נטו, פנסיה, השתלמות ותלוש של בן/בת הזוג
@@ -514,7 +556,9 @@ PARTNER_COMPONENTS = 4  # נטו, פנסיה, השתלמות ותלוש של ב�
 def make_monthly_defaults_handler(store: Store, user_id: int):
     """ערכי פתיחה לדף הניהול החודשי מהפרופיל: מצב "אחוז מהנטו", האחוז מהראיון (או ריק) עם הסבר,
     ושדות בן/בת הזוג רק למי שנשוי/בזוגיות. בלי חישוב משלו."""
-    def defaults():
+    def defaults(editing=None):
+        if editing:  # באמצע עריכה: מה שבטופס שייך לדיווח שנערך
+            return tuple(NOCHANGE() for _ in range(2 + PARTNER_COMPONENTS))
         profile = store.load_profile(user_id)
         pct = default_savings_percent(profile)
         shown = profile.is_partnered()
@@ -526,6 +570,11 @@ def make_monthly_defaults_handler(store: Store, user_id: int):
 
 MONTHLY_EMPTY = '<div class="pc-big"><p>אחרי החישוב יופיע כאן מה לעשות עם הכסף של החודש.</p></div>'
 REPLACED_MSG = "✅ הדיווח לחודש {period} עודכן במקום הקודם."
+OLD_MONTH_MSG = "אפשר לדווח מ-3 חודשים אחורה ועד 12 חודשים קדימה. חודש שכבר דווח אפשר לערוך ברשימה \"חודשים שדווחו\""
+DELETED_MSG = "✅ הדיווח של {period} נמחק."
+LATER_MSG = "גם החלוקה של {months} חושבה מחדש, כי מה שהלך לקרן החירום השתנה."
+IN_PROFILE_MSG = ("הכסף הנזיל, הפנסיה וההשתלמות לא השתנו: {period} כבר כלול בסכומים ששמרת בהיכרות. "
+                  "אם הם לא נכונים, עדכן אותם שם.")
 
 
 def month_options(today: date | None = None) -> list[tuple[str, str]]:
@@ -543,26 +592,123 @@ def refresh_period(selected: str | None = None, last_default: str | None = None,
 
 def make_monthly_handler(store: Store, user_id: int):
     """דיווח חודשי: הפרופיל השמור + מה שהוזן + מה שכבר הופנה לקרן החירום בהיסטוריה
-    -> monthly_report (קוד בלבד) -> HTML, ונשמר בהיסטוריה. דיווח שני על אותו חודש מחליף את הראשון,
-    ולכן הראשון לא נספר בקרן החירום."""
+    -> monthly_report (קוד בלבד) -> HTML, ונשמר בהיסטוריה. דיווח שני על אותו חודש, או עריכה (editing: החודש
+    שנערך), מחליפים את הראשון (monthly.edit_report). חודש ישן אפשר רק לערוך."""
     def run(net, pension, study, mode_label, value, partner_net=None, partner_pension=None, partner_study=None,
-            period=None):
-        period = period or current_month()
+            period=None, editing=None):
+        period = editing or period or current_month()
+        reports, approved = store.reports_in_order(user_id), approved_adjustments(store, user_id)
         try:
+            if not editing and not can_report(period):
+                raise ValueError(OLD_MONTH_MSG)
+            if editing or any(e.get("period") == period for e in reports):
+                included, profile = store.reports_in_profile(user_id), store.load_profile(user_id)
+                if not editing and not profile.is_partnered():  # ערכים שנשארו בשדות מוסתרים
+                    partner_net = partner_pension = partner_study = None
+                report, later = edit_report(
+                    profile, reports, included, period, net, pension, study,
+                    AMOUNT_MODES.get(mode_label, ""), value, approved, partner_net=partner_net,
+                    partner_pension=partner_pension, partner_study_fund=partner_study)
+                store.rewrite_reports(user_id, [report.model_dump(mode="json"), *later])
+                return (banner_html(REPLACED_MSG.format(period=month_label(period)))
+                        + _change_notes(period, later, included)
+                        + monthly_report_html(report, None if is_planned(period) else current_safety(store, user_id)))
             before = store.list_new_reports(user_id, until=max(period, current_month()))
             already = emergency_deposited([e for e in before if e.get("period") != period])
             report = monthly_report(store.load_profile(user_id), net, pension, study,
                                     AMOUNT_MODES.get(mode_label, ""), value,
                                     partner_net=partner_net, already_in_emergency=already,
                                     partner_pension=partner_pension, partner_study_fund=partner_study,
-                                    adjustments=approved_adjustments(store, user_id), period=period)
+                                    adjustments=approved, period=period)
         except ValueError as e:
             return banner_html(f"❌ {e}")
-        replaced = store.add_salary_event(user_id, report.model_dump(mode="json"))
-        return (banner_html(REPLACED_MSG.format(period=month_label(period)) if replaced else "")
-                + monthly_report_html(report, None if is_planned(period) else current_safety(store, user_id)))
+        store.add_salary_event(user_id, report.model_dump(mode="json"))
+        return monthly_report_html(report, None if is_planned(period) else current_safety(store, user_id))
 
     return run
+
+
+def _change_notes(period: str, later: list[dict], included) -> str:
+    """מה עוד קרה בעקבות עריכה או מחיקה: חודשים שחושבו מחדש, וסכומים שלא השתנו כי הם כבר בפרופיל."""
+    months = ", ".join(month_label(e["period"]) for e in later)
+    return (banner_html(LATER_MSG.format(months=months) if later else "")
+            + banner_html(IN_PROFILE_MSG.format(period=month_label(period)) if period in included else ""))
+
+
+# ---------- עריכה ומחיקה של חודש שכבר דווח. החישוב ב-monthly.py, וכאן רק מצב הטופס ----------
+REPORT_LABEL, EDIT_LABEL = "חשב חלוקה", "שמור את התיקון"
+EDITING_MSG = "עורכים את הדיווח של {period}. השמירה מחליפה אותו, והחודש לא משתנה גם אם מצרפים תלוש."
+MODE_LABELS = {mode: label for label, mode in AMOUNT_MODES.items()}
+FORM_VIEW_COUNT = 18  # כמה רכיבים מחזירים start_edit ו-end_edit
+
+
+def _month_form(editing, values: dict, value_info: str, partner: bool) -> tuple:
+    """הטופס החודשי כולו: (מה נערך, ההודעה, בחירת החודש, כפתור הביטול, כפתור השמירה, 8 שדות, כפתור התלוש השני,
+    חודשי התלושים והודעות הקריאה שלהם)."""
+    shown = lambda name: gr.update(value=values.get(name), visible=partner)
+    return (editing, banner_html(EDITING_MSG.format(period=month_label(editing)) if editing else ""),
+            gr.update(visible=not editing), gr.update(visible=bool(editing)),
+            gr.update(value=EDIT_LABEL if editing else REPORT_LABEL),
+            values.get("net"), values.get("pension"), values.get("study"),
+            MODE_LABELS[values.get("mode", "percent")], gr.update(value=values.get("value"), info=value_info),
+            shown("partner_net"), shown("partner_pension"), shown("partner_study"), gr.update(visible=partner),
+            None, None, "", "")
+
+
+def make_edit_handlers(store: Store, user_id: int):
+    """(start_edit, end_edit). start_edit: הטופס מלא במה שנשמר לחודש. end_edit: חזרה לדיווח חדש, אחרי שמירה או ביטול."""
+    def start_edit(period):
+        event = next((e for e in store.reports_in_order(user_id) if period and e.get("period") == period), None)
+        if event is None:
+            return tuple(NOCHANGE() for _ in range(FORM_VIEW_COUNT))
+        values = report_inputs(event)
+        partner = store.load_profile(user_id).is_partnered() or values["partner_net"] is not None
+        return _month_form(period, values, "מה שהוזן בדיווח השמור", partner)
+
+    def end_edit(editing, report_html=""):
+        """report_html: תוצאת השמירה. בשגיאה נשארים בעריכה."""
+        if not editing or is_error_html(report_html):
+            return tuple(NOCHANGE() for _ in range(FORM_VIEW_COUNT))
+        profile = store.load_profile(user_id)
+        pct = default_savings_percent(profile)
+        return _month_form(None, {"value": pct.value}, pct.explanation, profile.is_partnered())
+
+    return start_edit, end_edit
+
+
+DELETE_QUESTION = "❌ למחוק את הדיווח של {period}? מה שהוא הוסיף למצב הנכסים יירד. אי אפשר לשחזר."
+
+
+def ask_delete(period):
+    """שאלת האישור לפני מחיקה: (החודש, השאלה, האם להציג)."""
+    return period, banner_html(DELETE_QUESTION.format(period=month_label(period))), gr.update(visible=True)
+
+
+def make_delete_handler(store: Store, user_id: int):
+    """"כן, מחק את הדיווח": מחזיר (ההודעה, הסתרת השאלה)."""
+    def delete(period):
+        included = store.reports_in_profile(user_id)
+        try:
+            later = delete_report(store.load_profile(user_id), store.reports_in_order(user_id), included, period,
+                                  approved_adjustments(store, user_id))
+        except ValueError as e:
+            return banner_html(f"❌ {e}"), gr.update(visible=False)
+        store.rewrite_reports(user_id, later, deleted=period)
+        return (banner_html(DELETED_MSG.format(period=month_label(period))) + _change_notes(period, later, included),
+                gr.update(visible=False))
+
+    return delete
+
+
+def make_shown_proposal_handler(store: Store, user_id: int):
+    """אחרי שינוי בדיווחים: הצעה שכבר מוצגת מחושבת מחדש, בלי LLM. מחזיר (ההצעה, בלוק ההתאמה)."""
+    def update(shown, pending):
+        if not shown:
+            return NOCHANGE(), NOCHANGE()
+        view = _adjustment_view(store, user_id, pending)
+        return proposal_html(view.base), adjustments_html(view)
+
+    return update
 
 
 ASK_ABOUT_MONTH = "הסבר לי את החלוקה החודשית"
@@ -586,18 +732,23 @@ def scroll_to_js(elem_id: str) -> str:
 SCROLL_TOP_JS = "() => window.scrollTo(0, 0)"  # המעבר הוא מכפתור בתחתית הדף
 
 
+def is_error_html(report_html: str) -> bool:
+    return (report_html or "").startswith('<div class="pc-banner pc-banner-err')
+
+
 def show_ask_button(report_html: str):
     """הכפתור לסוכן מוצג רק מתחת לדיווח, לא מתחת להודעת שגיאה."""
-    return gr.update(visible=bool(report_html) and not report_html.startswith('<div class="pc-banner pc-banner-err'))
+    return gr.update(visible=bool(report_html) and not is_error_html(report_html))
 
 
-def _read_payslip(store: Store, user_id: int, file, today: date | None = None):
-    """קורא תלוש בקוד הקיים ושומר אותו. מחזיר (המסמך שנקרא, None) או (None, הודעת שגיאה). תלוש ישן לא נשמר."""
+def _read_payslip(store: Store, user_id: int, file, today: date | None = None, editing: str | None = None):
+    """קורא תלוש בקוד הקיים ושומר אותו. מחזיר (המסמך שנקרא, None) או (None, הודעת שגיאה). תלוש ישן לא נשמר,
+    חוץ מהתלוש של החודש שנערך."""
     try:
         doc = read_payslip(getattr(file, "name", file))
     except Exception as e:
         return None, banner_html(f"❌ {e}")
-    if is_too_old(doc.get("period"), today):
+    if is_too_old(doc.get("period"), today) and doc.get("period") != editing:
         return None, banner_html(OLD_PAYSLIP_MSG.format(period=month_label(doc["period"])))
     store.save_document(user_id, doc)
     return doc, None
@@ -613,14 +764,14 @@ def make_payslip_handler(store: Store, user_id: int, success_message: str = PAYS
     """העלאת תלוש (אופציונלי), שלך או של בן/בת הזוג (success_message=PARTNER_PAYSLIP_OK): נקרא, נשמר,
     וממלא נטו, פנסיה והשתלמות. אפשר לתקן לפני החישוב. התלוש לא משנה את הפרופיל ולא את חודש הדיווח.
     מחזיר (נטו, פנסיה, השתלמות, חודש התלוש או None, הודעה)."""
-    def upload(file, today: date | None = None):
+    def upload(file, editing=None, today: date | None = None):
         if not file:
             return NOCHANGE(), NOCHANGE(), NOCHANGE(), NOCHANGE(), ""
-        doc, error = _read_payslip(store, user_id, file, today)
+        doc, error = _read_payslip(store, user_id, file, today, editing)
         if error:
             return NOCHANGE(), NOCHANGE(), NOCHANGE(), NOCHANGE(), error
         s = doc["summary"]
-        period = doc.get("period") if can_report(doc.get("period"), today) else None
+        period = doc.get("period") if can_report(doc.get("period"), today) or doc.get("period") == editing else None
         note = "" if period else banner_html(PERIOD_UNKNOWN_MSG)
         return (s.get("net_to_bank"), s.get("pension_monthly_total"), s.get("study_fund_monthly_total"),
                 period, payslip_status_html(success_message, doc.get("warnings")) + note)
@@ -631,7 +782,8 @@ def make_payslip_handler(store: Store, user_id: int, success_message: str = PAYS
 def make_slip_months_handler(store: Store, user_id: int):
     """ההודעות על חודשי התלושים מול חודש הדיווח, אחרי העלאה ואחרי שינוי של חודש הדיווח.
     מחזיר (מתחת לתלוש שלך, מתחת לתלוש של בן/בת הזוג). מי שלא בזוגיות: בלי התלוש השני."""
-    def notes(report_period, own_period, partner_period):
+    def notes(report_period, own_period, partner_period, editing=None):
+        report_period = editing or report_period
         if not store.load_profile(user_id).is_partnered():
             partner_period = None
         return (payslip_gap_html(own_period, report_period),
@@ -673,10 +825,11 @@ def build_intake_form(profile: InvestorProfile) -> dict:
     v = form_values(profile)
     fields = {}
 
-    def number(name, label, **kwargs):
+    def number(name, label=None, **kwargs):
         # תיבת טקסט ולא gr.Number: gr.Number מציג תיבה ריקה כ-0, ואז "לא מילאתי" נשמר כ"אין לי".
         # ההמרה למספר והבדיקה שלו ב-schemas.py, כמו לכל ערך אחר
-        fields[name] = gr.Textbox(label=label, value=_box_value(v[name]), max_lines=1, **kwargs)
+        fields[name] = gr.Textbox(label=label or FORM_LABELS[name], value=_box_value(v[name]), max_lines=1,
+                                  elem_id=form_field_id(name), **kwargs)
 
     with gr.Column(elem_classes="pc-panel"):
         gr.HTML('<h3 class="pc-form-title">עליך</h3>')
@@ -694,16 +847,16 @@ def build_intake_form(profile: InvestorProfile) -> dict:
     with gr.Column(elem_classes="pc-panel"):
         gr.HTML('<h3 class="pc-form-title">כסף בחודש (₪)</h3>')
         with gr.Row():
-            number("monthly_net_income", "הכנסה נטו שלך, מכל המקורות יחד")
-            number("spouse_monthly_net_income", "הכנסה נטו של בן/בת הזוג", visible=profile.is_partnered())
-            number("monthly_expenses", EXPENSES_TEXT)
+            number("monthly_net_income")
+            number("spouse_monthly_net_income", visible=profile.is_partnered())
+            number("monthly_expenses")
         with gr.Row(elem_classes="pc-top-row"):
-            number("monthly_debt_payments", DEBT_PAYMENTS_TEXT)
+            number("monthly_debt_payments")
             with gr.Column():
                 manual = deposit_is_manual(profile)
                 deposit = deposit_field(v, manual)
                 v["monthly_deposit"] = deposit.value
-                number("monthly_deposit", "כמה אפשר להשקיע כל חודש", elem_id=DEPOSIT_BOX_ID)
+                number("monthly_deposit")
                 fields["deposit_note"] = gr.HTML(deposit_note_html(deposit.explanation, deposit.warning))
                 fields["deposit_auto_btn"] = gr.Button("חזור לחישוב אוטומטי", size="sm", variant="secondary",
                                                        visible=manual, elem_classes="pc-upload")
@@ -712,21 +865,40 @@ def build_intake_form(profile: InvestorProfile) -> dict:
                 '<div class="pc-empty">כולל מה שכבר הפקדת. מה שנשמר כאן מחליף את הסכומים הקודמים. '
                 'כסף שהושקע דרך הניהול החודשי נספר לבד, ולא צריך לכתוב אותו כאן.</div>')
         with gr.Row():
-            number("liquid_savings", "כסף נזיל וחסכונות בבנק")
-            number("pension_balance", "קרן פנסיה")
+            number("liquid_savings")
+            number("pension_balance")
         with gr.Row():
-            number("study_fund_balance", "קרן השתלמות")
-            number("other_assets", 'נכסים אחרים (נדל"ן, רכב ועוד)')
-        fields["unknown_fields"] = gr.Dropdown(
-            [(PROFILE_FIELD_LABELS[f], f) for f in UNKNOWN_ALLOWED], multiselect=True, value=v["unknown_fields"],
-            label="מה אני לא יודע/ת", info="אין לך? כתוב 0 בתיבה. לא יודע/ת כמה? השאר ריק ובחר כאן.")
+            number("study_fund_balance")
+            number("other_assets")
+    with gr.Column(elem_classes="pc-panel", elem_id="pc-unknown"):
+        gr.HTML('<h3 class="pc-form-title">לא יודע/ת אחד הנתונים?</h3>'
+                '<div class="pc-empty">הזן 0 בשדה, וסמן כאן באיזה שדה מדובר. כך נדע שזה "לא יודע" ולא באמת אפס.</div>')
+        fields["unknown_fields"] = gr.CheckboxGroup(
+            [(FORM_LABELS[f], f) for f in UNKNOWN_BOXES], label="מה לא ידוע לי", show_label=False,
+            value=v["unknown_fields"])
+        fields["unknown_note"] = gr.Textbox(
+            label="רוצה להוסיף משהו? (לא חובה)", value=v["unknown_note"], max_lines=1, max_length=MAX_LIFE_NOTE_LENGTH,
+            placeholder="למשל: ההוצאות משתנות מאוד מחודש לחודש", rtl=True)
     with gr.Column(elem_classes="pc-panel", elem_id=RISK_LEVEL_ID):  # היעד, האופק ורמת הסיכון יחד
         gr.HTML('<h3 class="pc-form-title">לאן רוצים להגיע</h3>')
-        with gr.Row():
-            fields["investment_goal"] = gr.Dropdown(
-                list(GOAL_CHOICES), label="יעד", info="אפשר לבחור, או לכתוב במילים שלך (גם כמה יעדים)",
-                allow_custom_value=True, value=v["investment_goal"])
-            number("investment_horizon_years", "בעוד כמה שנים תצטרך את הכסף")
+        chosen = selected_goals(v)
+        several = len(chosen) > 1
+        fields["investment_goal"] = gr.CheckboxGroup(
+            list(GOAL_BOXES), label="המטרות שלך", info=f"אפשר לבחור עד {MAX_GOALS}", value=v["investment_goal"])
+        fields["goal_other"] = gr.Textbox(label="מה היעד?", value=v["goal_other"], max_lines=2, rtl=True,
+                                          max_length=MAX_GOAL_TEXT, visible=GOAL_OTHER in chosen)
+        fields["goal_rows"] = []
+        for goal in GOAL_BOXES:
+            title = "היעד שכתבת" if goal == GOAL_OTHER else goal
+            with gr.Column(visible=goal in chosen, elem_classes="pc-goal-row") as row:
+                gr.HTML(goal_title_html(title))
+                with gr.Row():
+                    number(goal_field(goal, "years"), f"{title}: בעוד כמה שנים תצטרך את הכסף")
+                    number(goal_field(goal, "target"), "סכום היעד (₪, לא חובה)")
+                    number(goal_field(goal, "share"), "חלק מההפקדה החודשית (%)", visible=several)
+            fields["goal_rows"].append(row)
+        fields["shares_note"] = gr.HTML(shares_note_html(shares_note(v)))
+        fields["equal_btn"] = gr.Button("חלק שווה", size="sm", variant="secondary", visible=several, elem_classes="pc-upload")
         fields["recommended_risk_level"] = gr.Radio(RISK_CHOICES, label="רמת סיכון", elem_classes="pc-stack",
                                                     value=v["recommended_risk_level"])
     return fields
@@ -808,7 +980,9 @@ def build_demo(store: Store, user_id: int):
                 partner_shown = monthly_profile.is_partnered()
                 default_pct = default_savings_percent(monthly_profile)
                 with gr.Row(equal_height=False):
-                    with gr.Column(scale=5, elem_classes="pc-panel"):
+                    with gr.Column(scale=5, elem_classes="pc-panel", elem_id=MONTH_FORM_ID):
+                        editing = gr.State(None)  # החודש שנערך, או None בדיווח חדש
+                        edit_note = gr.HTML("")
                         with gr.Row(elem_classes="pc-line"):
                             gr.HTML('<h3 class="pc-form-title">דיווח חודשי</h3><div class="pc-empty">'
                                     'מקלידים את נתוני החודש, או מצרפים תלוש שממלא אותם.</div>')
@@ -837,12 +1011,22 @@ def build_demo(store: Store, user_id: int):
                             amount_mode_in = gr.Radio(list(AMOUNT_MODES), value=PERCENT_MODE, label="כמה להשקיע החודש")
                             amount_in = gr.Number(**supported(gr.Number, label=AMOUNT_LABEL, value=default_pct.value,
                                                               info=default_pct.explanation))
-                        salary_btn = gr.Button("חשב חלוקה", variant="primary")
+                        salary_btn = gr.Button(REPORT_LABEL, variant="primary")
+                        cancel_edit_btn = gr.Button("בטל עריכה", variant="secondary", visible=False)
                     with gr.Column(scale=3):
                         salary_display = gr.HTML(MONTHLY_EMPTY, elem_id=REPORT_ID)
                         ask_btn = gr.Button("יש לך שאלות? שאל את הסוכן", variant="primary", visible=False,
                                             elem_classes="pc-next")
+                with gr.Column(visible=False, elem_id=DELETE_ASK_ID) as delete_confirm:
+                    delete_question = gr.HTML("")
+                    with gr.Row():
+                        delete_yes_btn = gr.Button("כן, מחק את הדיווח", variant="stop")
+                        delete_no_btn = gr.Button("ביטול", variant="secondary")
+                delete_status = gr.HTML("")
                 history_display = gr.HTML(history_now)
+                month_item, to_delete = gr.Textbox(visible=False), gr.State(None)  # month_item מתמלא רק ב-MONTH_JS
+                edit_btn = gr.Button("ערוך חודש", visible="hidden", elem_id=EDIT_ID)
+                delete_btn = gr.Button("מחק חודש", visible="hidden", elem_id=DELETE_ID)
 
             # --- שאל את הסוכן ---
             with gr.Tab("שאל את הסוכן", id="chat"):
@@ -893,11 +1077,20 @@ def build_demo(store: Store, user_id: int):
                                        outputs=[deposit_manual, *live_views], trigger_mode="always_last", **one_queue)
         form["deposit_auto_btn"].click(fn=reset_deposit, inputs=form_inputs,
                                        outputs=[deposit_manual, form["unknown_fields"], *live_views], **one_queue)
+        goal_inputs, share_boxes = [form[f] for f in GOAL_INPUTS], [form[f] for f in SHARE_FIELDS]
+        # תור נפרד: רק התצוגה של המטרות. בתור של הטופס השורה של מטרה חדשה חיכתה לכל החישובים שלפניה
+        goal_queue = dict(concurrency_id="goals", concurrency_limit=1, show_progress="hidden")
+        goal_views = dict(inputs=goal_inputs, outputs=[
+            *form["goal_rows"], *share_boxes, form["goal_other"], form["equal_btn"], form["shares_note"]], **goal_queue)
+        form["investment_goal"].change(fn=show_goals, trigger_mode="always_last", **goal_views)
+        form["equal_btn"].click(fn=split_equally, **goal_views)
+        gr.on([box.change for box in share_boxes], fn=check_shares, inputs=goal_inputs, outputs=form["shares_note"],
+              trigger_mode="always_last", **goal_queue)
         # הטקסט החופשי נקרא כשיוצאים מהתיבה, כדי שהכרטיס "כך הבנתי" יהיה מולך לפני השמירה
         text_state = [read_texts, pending_text, chat_pending, removed, *form_inputs]
         text_views = [pending_text, read_texts, details_card]
         read_queue = dict(concurrency_id="read_text", concurrency_limit=1)
-        gr.on([form["life_stage_text"].blur, form["investment_goal"].blur], fn=make_read_text_handler(store, user_id),
+        gr.on([form["life_stage_text"].blur, form["goal_other"].blur], fn=make_read_text_handler(store, user_id),
               inputs=text_state, outputs=text_views, show_progress="hidden", **read_queue)
         remove_btn.click(fn=make_remove_detail_handler(store, user_id), js=REMOVE_JS,
                          inputs=[remove_item, pending_text, chat_pending, removed, *form_inputs],
@@ -906,7 +1099,7 @@ def build_demo(store: Store, user_id: int):
             event(fn=make_intake_chat_handler(store, user_id),
                   inputs=[intake_msg, intake_history, pending_text, removed, *form_inputs], outputs=chat_views)
         # שמירה מיידית בקוד -> הבדיקה (היחידה שמחכים לה) -> חלון או מעבר -> הכפתור נפתח. רק אחרי זה קוראים טקסט שעוד לא נקרא
-        modal_views = [modal, modal_text, save_keys]
+        modal_views = [modal, modal_text, save_keys, keep_btn, change_btn]
         save_btn.click(fn=start_save, js=START_SAVE_JS, inputs=shown_token, outputs=[save_btn, shown_at_save],
                        queue=False).then(
             fn=make_save_handler(store, user_id),
@@ -954,22 +1147,47 @@ def build_demo(store: Store, user_id: int):
         monthly_defaults = make_monthly_defaults_handler(store, user_id)
         defaults_outputs = [amount_mode_in, amount_in, partner_net_in, partner_pension_in, partner_study_in,
                             partner_slip_in]
-        monthly_tab.select(fn=monthly_defaults, inputs=None, outputs=defaults_outputs)
+        monthly_tab.select(fn=monthly_defaults, inputs=editing, outputs=defaults_outputs)
         monthly_tab.select(fn=refresh_period, inputs=[period_in, period_default], outputs=[period_in, period_default])
         salary_click = salary_btn.click(fn=make_monthly_handler(store, user_id),
                          inputs=[net_in, pension_m_in, study_m_in, amount_mode_in, amount_in, partner_net_in,
-                                 partner_pension_in, partner_study_in, period_in],
+                                 partner_pension_in, partner_study_in, period_in, editing],
                          outputs=salary_display)
         salary_click.then(fn=None, js=scroll_to_js(REPORT_ID))
+        start_edit, end_edit = make_edit_handlers(store, user_id)
+        month_form = [editing, edit_note, period_in, cancel_edit_btn, salary_btn, net_in, pension_m_in, study_m_in,
+                      amount_mode_in, amount_in, partner_net_in, partner_pension_in, partner_study_in, partner_slip_in,
+                      slip_period, partner_slip_period, payslip_status, partner_status]
+        balances = dict(fn=make_form_refresh_handler(store, user_id, BALANCE_BOXES), inputs=None,
+                        outputs=[form[f] for f in BALANCE_BOXES])
+        shown_proposal = dict(fn=make_shown_proposal_handler(store, user_id),
+                              inputs=[proposal_display, pending_adjustment],
+                              outputs=[proposal_display, adjustment_display])
+        clear_delete = dict(fn=lambda: ("", gr.update(visible=False)), inputs=None, outputs=[delete_status, delete_confirm])
         salary_click.then(
             fn=refresh, inputs=None, outputs=refreshed).then(
             fn=show_ask_button, inputs=salary_display, outputs=ask_btn).then(
-            fn=make_form_refresh_handler(store, user_id, BALANCE_BOXES), inputs=None,
-            outputs=[form[f] for f in BALANCE_BOXES])
+            fn=end_edit, inputs=[editing, salary_display], outputs=month_form).then(**balances).then(
+            **shown_proposal).then(**clear_delete)
+        edit_btn.click(fn=start_edit, js=MONTH_JS, inputs=month_item, outputs=month_form).then(
+            fn=None, js=scroll_to_js(MONTH_FORM_ID)).then(**clear_delete)
+        cancel_edit_btn.click(fn=end_edit, inputs=editing, outputs=month_form)
+        delete_btn.click(fn=ask_delete, js=MONTH_JS, inputs=month_item,
+                         outputs=[to_delete, delete_question, delete_confirm]).then(
+            fn=None, js=scroll_to_js(DELETE_ASK_ID))
+        delete_no_btn.click(**clear_delete)
+        # אחרי מחיקה, הדיווח שהוצג למעלה כבר לא מתאר את המצב, וטופס עריכה פתוח נסגר
+        delete_yes_btn.click(fn=make_delete_handler(store, user_id), inputs=to_delete,
+                             outputs=[delete_status, delete_confirm]).then(
+            fn=refresh, inputs=None, outputs=refreshed).then(
+            fn=end_edit, inputs=editing, outputs=month_form).then(
+            fn=lambda: (MONTHLY_EMPTY, gr.update(visible=False)), inputs=None, outputs=[salary_display, ask_btn]).then(
+            **balances).then(**shown_proposal)
         # המסך נבנה פעם אחת בהפעלה, ולכן בכל טעינת דף הכול מתמלא מחדש ממה ששמור
         # אחד אחרי השני ולא במקביל: כולם קוראים מאותו חיבור למסד הנתונים
         demo.load(fn=make_form_load_handler(store, user_id), inputs=None,
-                  outputs=[*form_inputs, deposit_manual, *deposit_views[1:]]).then(
+                  outputs=[*form_inputs, deposit_manual, *deposit_views[1:],
+                           *form["goal_rows"], form["equal_btn"], form["shares_note"]]).then(
             fn=lambda: _profile_views(store.load_profile(user_id)), inputs=None, outputs=profile_views).then(
             **form_event).then(
             fn=refresh, inputs=None, outputs=refreshed)
@@ -978,12 +1196,12 @@ def build_demo(store: Store, user_id: int):
         demo.load(fn=None, js=WATCH_PAGE_JS)
         demo.load(fn=refresh_period, inputs=None, outputs=[period_in, period_default])
         slip_months = dict(fn=make_slip_months_handler(store, user_id),
-                           inputs=[period_in, slip_period, partner_slip_period], outputs=[slip_note, partner_slip_note])
+                           inputs=[period_in, slip_period, partner_slip_period, editing], outputs=[slip_note, partner_slip_note])
         period_in.change(**slip_months)
-        partner_slip_in.upload(fn=make_payslip_handler(store, user_id, PARTNER_PAYSLIP_OK), inputs=partner_slip_in,
+        partner_slip_in.upload(fn=make_payslip_handler(store, user_id, PARTNER_PAYSLIP_OK), inputs=[partner_slip_in, editing],
                                outputs=[partner_net_in, partner_pension_in, partner_study_in, partner_slip_period,
                                         partner_status]).then(**slip_months)
-        payslip_in.upload(fn=make_payslip_handler(store, user_id), inputs=payslip_in,
+        payslip_in.upload(fn=make_payslip_handler(store, user_id), inputs=[payslip_in, editing],
                           outputs=[net_in, pension_m_in, study_m_in, slip_period, payslip_status]).then(**slip_months)
 
         chat = make_chat_handler(store, user_id)

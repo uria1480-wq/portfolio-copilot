@@ -23,39 +23,156 @@ from portfolio_copilot.restrictions import (ASSET_CLASSES, ASSET_GROUPS, add_no_
                                             restriction_name)
 from portfolio_copilot.schemas import (CHILDREN_STATUSES, EMPLOYMENT_OPTIONS, GOAL_NONE_TEXT, LIFE_STAGES, MAX_GOALS,
                                        MAX_INCOME_SOURCES, MAX_LIFE_NOTE_LENGTH, MAX_LIFE_NOTES, MAX_LIFE_STAGE_TEXT,
-                                       NOT_WORKING, PARTNERED_STATUSES, UNKNOWN_ALLOWED, Goal, IncomeSource,
-                                       InvestorProfile, _number, apply_life_note, apply_profile_update,
-                                       employment_conflict, format_money, normalize_note)
+                                       NOT_WORKING, PARTNERED_STATUSES, UNKNOWN_BOXES, Goal, IncomeSource,
+                                       InvestorProfile, PlannedGoal, _number, apply_life_note, apply_profile_update,
+                                       employment_conflict, equal_shares, format_money, normalize_note, shares_total)
 
 # ---------- 1. הטופס (קוד בלבד) ----------
-# השדות בטופס, לפי סדר ההצגה. unknown_fields: מה שסומן ב"אני לא יודע/ת"
+# יעדים מוכנים בטופס. בחירה מהרשימה היא תשובה פשוטה, ולכן לא נשלחת ל-LLM. יעד שנכתב ביד ("אחר") כן
+GOAL_CHOICES = ("פנסיה ופרישה", "קניית דירה", "חיסכון לילדים", "לימודים", "עצמאות כלכלית", GOAL_NONE_TEXT)
+GOAL_OTHER = "אחר"
+GOAL_BOXES = (*GOAL_CHOICES, GOAL_OTHER)
+
+
+def goal_field(goal: str, part: str) -> str:
+    """שם התיבה של מטרה בטופס. part: years (אופק), target (סכום יעד) או share (חלק מההפקדה)."""
+    return f"goal_{part}_{GOAL_BOXES.index(goal)}"
+
+
+GOAL_PARTS = ("years", "target", "share")
+GOAL_FIELDS = tuple(goal_field(goal, part) for goal in GOAL_BOXES for part in GOAL_PARTS)
+MAX_GOAL_TEXT = 300
+
+# השדות בטופס, לפי סדר ההצגה. investment_goal: רשימת המטרות שסומנו. unknown_fields: מה שסומן ב"אני לא יודע/ת"
 FORM_FIELDS = ("age", "life_stage_text", "marital_status", "children_count", "spouse_monthly_net_income",
                "employment_status", "monthly_net_income", "monthly_expenses", "monthly_deposit", "liquid_savings", "monthly_debt_payments", "pension_balance",
-               "study_fund_balance", "other_assets", "investment_goal", "investment_horizon_years",
-               "recommended_risk_level", "unknown_fields")
+               "study_fund_balance", "other_assets", "investment_goal", "goal_other", *GOAL_FIELDS,
+               "recommended_risk_level", "unknown_fields", "unknown_note")
 MAX_FREE_TEXT = 1500
 REQUIRED = "צריך למלא"
 REQUIRED_CHILDREN = "צריך למלא (0 אם אין)"
+UNKNOWN_WITH_VALUE = "סימנת \"לא יודע/ת\", אבל מולא סכום. מחק את הסימון, או כתוב 0"
 REQUIRED_OR_UNKNOWN = "צריך למלא (0 אם אין), או לסמן \"לא יודע/ת\""
 
 
 def form_values(profile: InvestorProfile) -> dict:
     """ערכי הטופס מהפרופיל השמור, כדי שמי שחוזר לטופס יראה את מה שכבר מילא."""
-    values = {field: getattr(profile, field) for field in FORM_FIELDS}
+    values = {field: getattr(profile, field, None) for field in FORM_FIELDS}
+    values.update(_goal_values(profile))
     values["employment_status"] = list(profile.employment_status or [])
-    values["unknown_fields"] = [f for f in profile.unknown_fields if f in UNKNOWN_ALLOWED]
+    values["unknown_fields"] = [f for f in profile.unknown_fields if f in UNKNOWN_BOXES]
     return values
 
 
-# יעדים מוכנים בטופס. בחירה מהרשימה היא תשובה פשוטה, ולכן לא נשלחת ל-LLM. יעד שנכתב ביד כן
-GOAL_CHOICES = ("פנסיה ופרישה", "קניית דירה", "חיסכון לילדים", "לימודים", "עצמאות כלכלית", GOAL_NONE_TEXT)
+def _goal_values(profile: InvestorProfile) -> dict:
+    """תיבות המטרות מהפרופיל. יעד שלא מהרשימה מוצג ב"אחר"."""
+    goals = profile.planned_goals()
+    # יעד בלי אופק (פרופיל חלקי): רק הסימון
+    named = [(g.description, g) for g in goals] or [(profile.investment_goal, None)] * bool(profile.investment_goal)
+    values = {"investment_goal": [n if n in GOAL_CHOICES else GOAL_OTHER for n, _ in named],
+              "goal_other": next((n for n, _ in named if n not in GOAL_CHOICES), None)}
+    for name, goal in named:
+        box = name if name in GOAL_CHOICES else GOAL_OTHER
+        values[goal_field(box, "share")] = goal.share if goal else 100
+        if goal:
+            values.update({goal_field(box, "years"): goal.years, goal_field(box, "target"): goal.target_amount})
+    return values
+
+
+SHARES_WRONG = "סך החלקים הוא {total:g}%, וצריך להיות 100%. אפשר ללחוץ \"חלק שווה\"."
+
+
+def selected_goals(values: dict) -> list[str]:
+    """המטרות שסומנו, בסדר קבוע."""
+    chosen = values.get("investment_goal") or []
+    return [g for g in GOAL_BOXES if g in chosen]
+
+
+def split_shares(values: dict, force: bool = False) -> dict[str, float]:
+    """חלק ההפקדה לכל מטרה שסומנה. חלוקה שלמה שכבר מסתכמת ל-100 נשארת, אלא אם force ("חלק שווה"). אחרת: שווה."""
+    chosen = selected_goals(values)
+    shares = [_number(values.get(goal_field(g, "share")))[0] for g in chosen]
+    if chosen and not force and all(shares) and shares_total(shares) == 100:
+        return dict(zip(chosen, shares))
+    return dict(zip(chosen, equal_shares(len(chosen)))) if chosen else {}
+
+
+def shares_note(values: dict) -> str:
+    """אזהרה בזמן המילוי כשהחלקים לא מסתכמים ל-100. ריק = תקין, או מטרה אחת."""
+    chosen = selected_goals(values)
+    total = shares_total(_number(values.get(goal_field(g, "share")))[0] or 0 for g in chosen)
+    return SHARES_WRONG.format(total=total) if len(chosen) > 1 and total != 100 else ""
+
+
+class FormGoals(BaseModel):
+    """המטרות מהטופס, בשדות של הפרופיל. errors: מה חסר או לא תקין, לפי מה שהמשתמש רואה."""
+    goal: str | None = None
+    years: object = None  # מטרה אחת: כמו שנכתב, ונבדק עם שאר השדות
+    plan: list[PlannedGoal] = Field(default_factory=list)
+    missing: dict[str, str] = Field(default_factory=dict)
+    invalid: dict[str, str] = Field(default_factory=dict)
+
+
+def goals_from_form(values: dict) -> FormGoals:
+    """מטרה אחת נשמרת בשדות הרגילים, בדיוק כמו קודם. כמה מטרות: לכל אחת אופק, והחלקים מסתכמים ל-100."""
+    if isinstance(values.get("investment_goal"), str):  # ערכים של פרופיל, ולא של תיבות
+        return FormGoals(goal=values["investment_goal"], years=values.get("investment_horizon_years"))
+    chosen, out = selected_goals(values), FormGoals()
+    if not chosen:
+        return FormGoals(years=values.get("investment_horizon_years"))
+    other = normalize_note(values.get("goal_other") or "")[:MAX_GOAL_TEXT]
+    names = {g: other if g == GOAL_OTHER else g for g in chosen}
+    if GOAL_OTHER in chosen and not other:
+        out.missing["יעד אחר"] = "צריך לכתוב מה היעד"
+    if len(chosen) > MAX_GOALS:
+        out.invalid["יעד"] = f"אפשר לבחור עד {MAX_GOALS} מטרות"
+    if GOAL_NONE_TEXT in chosen and len(chosen) > 1:
+        out.invalid["יעד"] = f"\"{GOAL_NONE_TEXT}\" לא מסתדר עם מטרות אחרות"
+    if len({*names.values()}) < len(names):
+        out.invalid["יעד"] = "אותה מטרה מופיעה פעמיים"
+
+    cells = {g: {part: values.get(goal_field(g, part)) for part in GOAL_PARTS} for g in chosen}
+    targets = {}
+    for g in chosen:
+        targets[g], reason = (None, None) if _is_empty(cells[g]["target"]) else _number(cells[g]["target"], 0)
+        if reason:
+            out.invalid[f"{names[g] or g}, סכום יעד"] = reason
+    if len(chosen) == 1:
+        [g] = chosen
+        out.goal, out.years = names[g] or None, cells[g]["years"]
+        years, reason = _number(out.years, 1, 80, integer=True)
+        if targets[g] and out.goal and not reason:
+            out.plan = [PlannedGoal(description=out.goal, years=years, target_amount=targets[g])]
+        return out
+
+    years, shares = {}, {}
+    for g in chosen:
+        name = names[g] or g
+        if _is_empty(cells[g]["years"]):
+            out.missing[f"{name}, בעוד כמה שנים"] = REQUIRED
+        else:
+            years[g], reason = _number(cells[g]["years"], 1, 80, integer=True)
+            if reason:
+                out.invalid[f"{name}, בעוד כמה שנים"] = reason
+        shares[g], reason = _number(cells[g]["share"], 0, 100)
+        if reason or not shares[g]:
+            out.invalid[f"{name}, חלק מההפקדה"] = reason or "צריך להיות גדול מ-0. מטרה בלי חלק אפשר לא לסמן"
+    if not any("חלק מההפקדה" in f for f in out.invalid) and shares_total(shares.values()) != 100:
+        out.invalid["חלוקה בין המטרות"] = SHARES_WRONG.format(total=shares_total(shares.values()))
+    if not out.invalid:
+        out.goal = " + ".join(names[g] for g in chosen if names[g])
+        if not out.missing:
+            out.plan = [PlannedGoal(description=names[g], years=years[g], share=shares[g],
+                                    target_amount=targets[g] or None) for g in chosen]
+            out.years = max(years.values())
+    return out
 
 
 def texts_for_llm(values: dict) -> dict[str, str]:
     """רק מה שנכתב במילים בתיבות: שלב בחיים ויעד שלא מהרשימה. ריק = אין קריאה ל-LLM.
     תיבות סימון ומספרים לא נשלחים לניתוח: הקוד מטפל בהם לבד."""
-    goal = values.get("investment_goal")
-    texts = {"שלב בחיים": values.get("life_stage_text"), "יעד": None if goal in GOAL_CHOICES else goal}
+    other = values.get("goal_other") if GOAL_OTHER in selected_goals(values) else None
+    texts = {"שלב בחיים": values.get("life_stage_text"), "יעד": other}
     return {k: v.strip()[:MAX_FREE_TEXT] for k, v in texts.items() if v and v.strip()}
 
 
@@ -63,10 +180,21 @@ def _is_empty(value) -> bool:
     return value is None or value == [] or (isinstance(value, str) and not value.strip())
 
 
-def _form_values_clean(values: dict) -> tuple[dict, list[str], str | None]:
-    """ערכי הטופס בלי תיבות שלא רלוונטיות למצב המשפחתי: (ערכים, מה לא ידוע, שלב בחיים במילים)."""
-    values = {k: values.get(k) for k in FORM_FIELDS}
+def is_zero(value) -> bool:
+    return _number(value)[0] == 0
+
+
+def _form_values_clean(values: dict, current: InvestorProfile) -> tuple[dict, list[str], str | None]:
+    """ערכי הטופס בלי תיבות שלא רלוונטיות למצב המשפחתי: (ערכים, מה לא ידוע, שלב בחיים במילים).
+    0 בשדה שסומן "לא יודע/ת" הוא לא אפס אמיתי, ולכן השדה נשאר בלי ערך ולא נכנס לשום חישוב."""
+    goals = goals_from_form(values)
+    values = {k: values.get(k) for k in FORM_FIELDS if k not in ("unknown_note", "goal_other", *GOAL_FIELDS)}
+    values.update(investment_goal=goals.goal, investment_horizon_years=goals.years)
     unknown = [f for f in (values.pop("unknown_fields") or [])]
+    values.update({f: None for f in unknown if f in UNKNOWN_BOXES and is_zero(values[f])})
+    # "לא יודע" שאין לו תיבת סימון (מצב תעסוקתי, יעד) נרשם רק דרך הסוכן, ונשמר כל עוד השדה ריק
+    unknown += [f for f in current.unknown_fields if f in values and f not in (*UNKNOWN_BOXES, *unknown)
+                and _is_empty(values[f])]
     stage_text = normalize_note(values.pop("life_stage_text") or "")[:MAX_LIFE_STAGE_TEXT] or None  # לא חובה
     if values["marital_status"] not in CHILDREN_STATUSES:
         values["children_count"] = None
@@ -80,18 +208,22 @@ def apply_form(current: InvestorProfile, values: dict, today: date | None = None
                ) -> tuple[InvestorProfile, dict[str, str]]:
     """ערכי הטופס -> (פרופיל חדש, שגיאות לפי שדה). יש שגיאה: מוחזר הפרופיל הקיים בלי שינוי."""
     profile, rejected = _form_profile(current, values, today)
-    values, unknown, _ = _form_values_clean(values)
+    goals = goals_from_form(values)
+    values, unknown, _ = _form_values_clean(values, current)
     errors = {}
     for field, value in values.items():
         if not _is_empty(value) or field in unknown:
             continue
+        if field in ("investment_goal", "investment_horizon_years") and (goals.missing or goals.invalid):
+            continue  # יש הודעה מדויקת יותר, לפי מטרה
         if field == "spouse_monthly_net_income" and values["marital_status"] not in PARTNERED_STATUSES:
             continue
         if field == "children_count":
             if values["marital_status"] in CHILDREN_STATUSES:
                 errors[field] = REQUIRED_CHILDREN
             continue
-        errors[field] = REQUIRED_OR_UNKNOWN if field in UNKNOWN_ALLOWED else REQUIRED
+        errors[field] = REQUIRED_OR_UNKNOWN if field in UNKNOWN_BOXES else REQUIRED
+    errors.update(goals.missing)
     errors.update(rejected)
     return (current, errors) if errors else (profile, {})
 
@@ -103,22 +235,36 @@ def _form_profile(current: InvestorProfile, values: dict, today: date | None = N
     deposit_manual: המשתמש ערך את הסכום החודשי. מה שלא בטופס (הגבלות, הערות) נשמר. כל ערך נבדק באותם ולידטורים
     של הסוכן (apply_profile_update). רמת הסיכון נבחרת על ידי המשתמש, ולכן היא מאושרת."""
     deposit_manual = bool(values.get("deposit_manual"))
-    values, unknown, stage_text = _form_values_clean(values)
-    blank = current.model_copy(update={**{f: None for f in values}, "unknown_fields": [], "risk_confirmed": False})
+    unknown_note = normalize_note(values.get("unknown_note") or "")[:MAX_LIFE_NOTE_LENGTH] or None
+    goals = goals_from_form(values)
+    values, unknown, stage_text = _form_values_clean(values, current)
+    blank = current.model_copy(update={**{f: None for f in values}, "unknown_fields": [], "risk_confirmed": False,
+                                       "goal_plan": []})
     patch = {k: v for k, v in values.items() if not _is_empty(v)}
     patch["unknown_fields"] = unknown
     if "recommended_risk_level" in patch:
         patch["risk_confirmed"] = True
     profile, _, rejected = apply_profile_update(blank, patch, today)
+    rejected.update({f: UNKNOWN_WITH_VALUE for f in unknown if f in rejected and not _is_empty(values.get(f))})
     kept = [f for f in rejected if f in values]
     if kept:
         profile = profile.model_copy(update={
             **{f: getattr(current, f) for f in kept},
             "unknown_fields": [*profile.unknown_fields, *(f for f in kept if f in current.unknown_fields)]})
 
+    if goals.invalid:  # כמו שדה שנדחה: נשאר מה ששמור
+        rejected.update(goals.invalid)
+        profile = profile.model_copy(update={f: getattr(current, f) for f in (
+            "investment_goal", "investment_horizon_years", "goal_plan")})
+    elif "investment_horizon_years" not in rejected:
+        profile = profile.model_copy(update={"goal_plan": goals.plan})
+    else:
+        profile = profile.model_copy(update={"goal_plan": current.goal_plan})
+
     statuses = profile.employment_status or []
     updates = {"income_sources": [s for s in profile.income_sources if s.kind in statuses]}
     updates["life_stage_text"] = stage_text
+    updates["unknown_note"] = unknown_note
     updates["deposit_manual"] = deposit_manual and profile.monthly_deposit is not None
     if stage_text != current.life_stage_text:
         updates["life_stage"] = None  # הסיווג הקודם היה על טקסט אחר. חדש נכנס רק באישור
@@ -146,7 +292,13 @@ def form_is_unsaved(saved: InvestorProfile, values: dict) -> bool:
 
 # ---------- ברירת המחדל ל"כמה אפשר להשקיע כל חודש" (קוד בלבד) ----------
 DEPOSIT_ABOVE_SURPLUS = "זה יותר ממה שנשאר לך לפי ההכנסות וההוצאות."
+DEPOSIT_BY_HAND = "אפשר להזין סכום בעצמך, או לסמן גם אותו כ\"לא יודע/ת\"."
 DEPOSIT_UNKNOWN = "סימנת \"לא יודע/ת\", ולכן השדה ריק."
+
+
+# ממה מחושב הסכום החודשי, ואיך קוראים לו בהסבר
+DEPOSIT_INPUTS = {"monthly_net_income": "ההכנסה שלך", "spouse_monthly_net_income": "הכנסת בן/בת הזוג",
+                  "monthly_expenses": "ההוצאות", "monthly_debt_payments": "החזרי ההלוואות"}
 
 
 class SuggestedDeposit(BaseModel):
@@ -168,7 +320,13 @@ def _amount(value) -> float | None:
 
 def suggested_monthly_deposit(values: dict) -> SuggestedDeposit:
     """ערכי הטופס -> הכנסות פחות הוצאות, פחות החזרי הלוואות (שדה נפרד), לפחות 0.
-    מחושב רק כששלושתם ידועים (0 = ידוע). הכנסת בן/בת הזוג נוספת לנשוי/ה. אם היא לא ידועה, ההסבר אומר זאת."""
+    מחושב רק כששלושתם ידועים (0 = ידוע). הכנסת בן/בת הזוג נוספת לנשוי/ה. אם היא עוד לא מולאה, ההסבר אומר זאת.
+    נתון שסומן "לא יודע/ת" מכבה את החישוב: לא מחשבים על בסיס אפס שהוא לא אמיתי."""
+    partnered = values.get("marital_status") in PARTNERED_STATUSES
+    unknown = [name for field, name in DEPOSIT_INPUTS.items() if field in (values.get("unknown_fields") or [])
+               and (partnered or field != "spouse_monthly_net_income")]
+    if unknown:
+        return SuggestedDeposit(explanation=f"אין חישוב אוטומטי, כי סימנת שלא ידוע: {', '.join(unknown)}. {DEPOSIT_BY_HAND}")
     net, expenses = _amount(values.get("monthly_net_income")), _amount(values.get("monthly_expenses"))
     debts = _amount(values.get("monthly_debt_payments"))
     missing = [name for name, v in (("הכנסה נטו", net), ("הוצאות", expenses)) if v is None]
@@ -178,7 +336,7 @@ def suggested_monthly_deposit(values: dict) -> SuggestedDeposit:
     if debts is None:
         return SuggestedDeposit(explanation="מלא גם החזרי הלוואות, או 0, כדי לחשב.")
     note = ""
-    if values.get("marital_status") in PARTNERED_STATUSES:
+    if partnered:
         spouse = _amount(values.get("spouse_monthly_net_income"))
         if spouse is None:
             note = " (בלי הכנסת בן/בת הזוג)"
@@ -197,14 +355,23 @@ def deposit_is_manual(profile: InvestorProfile) -> bool:
 def deposit_field(values: dict, manual: bool) -> DepositField:
     """מצב השדה. לא ידני: הסכום המחושב, או ריק אם סומן "לא יודע/ת". ידני: הסכום שהוזן, עם אזהרה אם הוא מעל העודף."""
     suggested = suggested_monthly_deposit(values)
+    if "monthly_deposit" in (values.get("unknown_fields") or []) and (not manual or is_zero(values.get("monthly_deposit"))):
+        return DepositField(explanation=DEPOSIT_UNKNOWN)
     if not manual:
-        if "monthly_deposit" in (values.get("unknown_fields") or []):
-            return DepositField(explanation=DEPOSIT_UNKNOWN)
         return DepositField(**suggested.model_dump())
     deposit = _amount(values.get("monthly_deposit"))
     above = None not in (deposit, suggested.value) and deposit > suggested.value
     return DepositField(value=deposit, explanation=suggested.explanation,
                         warning=DEPOSIT_ABOVE_SURPLUS if above else None)
+
+
+# ---------- 0 שאולי הוא "לא יודע/ת" ----------
+ZERO_CHECK = {"monthly_net_income": "הכנסה", "monthly_expenses": "הוצאות"}  # שדות מפתח: 0 בהם משנה את כל החישוב
+
+
+def zero_fields(profile: InvestorProfile) -> list[str]:
+    """שדות מפתח שנשמר בהם 0 ולא סומנו כלא ידועים. כדאי לוודא עם המשתמש שזה אפס אמיתי."""
+    return [f for f in ZERO_CHECK if getattr(profile, f) == 0]
 
 
 # ---------- 2. חילוץ מהטקסט החופשי (LLM) ----------
@@ -453,7 +620,11 @@ def messages_left(history: list[dict]) -> int:
 
 def chat_messages(history: list[dict], values: dict, profile: InvestorProfile, last: bool) -> list[dict]:
     """מה שנשלח למודל: ההוראות, מה שמולא בתיבות, המגבלות וההערות שכבר שמורות, והשיחה כולה."""
-    form = {k: v for k, v in values.items() if not _is_empty(v)}
+    goals = goals_from_form(values)
+    form = {k: v for k, v in values.items() if not _is_empty(v) and k not in ("goal_other", *GOAL_FIELDS)}
+    form.update(investment_goal=goals.goal, investment_horizon_years=goals.years)
+    if len(goals.plan) > 1:
+        form["goals"] = [g.model_dump(exclude_none=True) for g in goals.plan]
     form.update(saved_no_buy=profile.no_buy_symbols, saved_life_notes=profile.life_notes)
     system = CHAT_PROMPT + (CHAT_LAST_TURN if last else "") + f"\n<form_data>\n{_data_json(form)}\n</form_data>"
     messages = [{"role": "system", "content": system}, *history]
@@ -541,12 +712,12 @@ def details_warnings(profile: InvestorProfile, details: IntakeDetails) -> list[s
     warnings = []
     if NOT_WORKING in (profile.employment_status or []) and NOT_WORKING not in merged_status(profile, details):
         warnings.append(f"בטופס סימנת \"{NOT_WORKING}\", אבל בטקסט תיארת עבודה. בשמירה, הסימון הזה יוסר.")
-    horizon = profile.investment_horizon_years
+    horizon = min((g.years for g in profile.planned_goals()), default=None)
     sooner = [g for g in details.goals if g.years is not None and horizon is not None and g.years < horizon]
     if sooner:
         names = ", ".join(f"{g.description} ({g.years:g} שנים)" for g in sooner)
-        warnings.append(f"יש יעד קרוב יותר מהאופק שבטופס ({horizon} שנים): {names}. ההצעה מחושבת לפי אופק אחד, "
-                        "זה שבטופס. אם הכסף מיועד ליעד הקרוב, כדאי לקצר אותו.")
+        warnings.append(f"יש יעד קרוב יותר מהאופק שבטופס ({horizon} שנים): {names}. ההצעה מחושבת רק לפי המטרות שסימנת "
+                        "בטופס. אם הכסף מיועד גם ליעד הזה, סמן אותו שם עם אופק וחלק מההפקדה.")
     specific = [item for item in details.no_buy if not classes_blocked_by(item)]
     if specific:
         warnings.append(f"{', '.join(specific)}: ההגבלה תישמר, אבל ההצעה היא לפי סוגי נכסים ולכן היא לא תשתנה בגללה.")

@@ -288,7 +288,7 @@ TODAY = date(2026, 12, 31)
 def upload_slip(monkeypatch, store, uid, period, today=TODAY):
     doc = {"doc_type": "payslip", "period": period, "data": {}, "warnings": [], "summary": {"net_to_bank": 17200.0}}
     monkeypatch.setattr(appmod, "read_payslip", lambda path: doc)
-    return appmod.make_payslip_handler(store, uid)("slip.pdf", today)
+    return appmod.make_payslip_handler(store, uid)("slip.pdf", today=today)
 
 
 def events(demo, component_id, name):
@@ -401,7 +401,7 @@ def test_planned_month_joins_the_money_only_when_it_arrives(monkeypatch):
     assert f"מתוכנן: הסכומים ייכנסו למצב שלך כשיגיע {month_label(NEXT)}" in html
     assert appmod.current_profile(store, uid).liquid_savings == 21000
     picture, history = appmod.make_refresh_handler(store, uid)()
-    assert "₪21,000" in picture and history.count("מתוכנן") == 1
+    assert "₪21,000" in picture and history.count("מתוכנן") == 2  # ברשימה ובטבלה
     p = save_form(store, uid)  # שמירת הטופס לא "בולעת" את הדיווח העתידי
     assert (p.liquid_savings, p.pension_balance) == (21000, 142000)
     monkeypatch.setattr(db, "current_month", lambda: NEXT)

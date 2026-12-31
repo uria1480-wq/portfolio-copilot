@@ -173,6 +173,31 @@ class Store:
             )
         return replaced > 0
 
+    def reports_in_order(self, user_id: int) -> list[dict]:
+        """כל הדיווחים לפי הסדר שבו דווחו לראשונה. החלוקה של דיווח תלויה באלה שדווחו לפניו (קרן החירום)."""
+        rows = self.conn.execute(
+            """SELECT data_json FROM salary_events WHERE id IN
+                   (SELECT MAX(id) FROM salary_events WHERE user_id = ? GROUP BY COALESCE(period, id))
+               ORDER BY id""", (user_id,)).fetchall()
+        return [json.loads(r["data_json"]) for r in rows]
+
+    def rewrite_reports(self, user_id: int, updated: list[dict], deleted: str | None = None) -> bool:
+        """עריכה ומחיקה של דיווחים קיימים, הכול או כלום. כל חודש נשאר שורה אחת, במקום שלו בסדר הדיווח.
+        updated: דיווחים מלאים, לפי period. חודש שלא דווח לא נוצר. deleted: חודש למחיקה. מחזיר האם משהו השתנה."""
+        changed = 0
+        with self.conn:
+            for report in updated:
+                row = (user_id, report["period"])
+                self.conn.execute("""DELETE FROM salary_events WHERE user_id = ? AND period = ? AND id NOT IN
+                    (SELECT MAX(id) FROM salary_events WHERE user_id = ? AND period = ?)""", (*row, *row))
+                changed += self.conn.execute(
+                    "UPDATE salary_events SET net = ?, data_json = ? WHERE user_id = ? AND period = ?",
+                    (report["net"], json.dumps(report, ensure_ascii=False), *row)).rowcount
+            if deleted:
+                changed += self.conn.execute("DELETE FROM salary_events WHERE user_id = ? AND period = ?",
+                                             (user_id, deleted)).rowcount
+        return changed > 0
+
     def list_salary_events(self, user_id: int, limit: int = 12) -> list[dict]:
         """הדיווחים, מהחודש האחרון לראשון. במסד ישן עם כמה שורות לאותו חודש, רק האחרונה שנשמרה נקראת."""
         rows = self.conn.execute(
@@ -189,10 +214,14 @@ class Store:
                    if (e.get("period") or "") <= current_month()]
         self.set_state(user_id, IN_PROFILE_KEY, {"periods": periods})
 
+    def reports_in_profile(self, user_id: int) -> list[str]:
+        """החודשים שהסכומים שלהם כבר כלולים בפרופיל."""
+        return (self.get_state(user_id, IN_PROFILE_KEY) or {}).get("periods", [])
+
     def list_new_reports(self, user_id: int, until: str | None = None) -> list[dict]:
         """הדיווחים שעדיין לא כלולים בסכומים שבפרופיל. רק הם מתווספים לכסף הנזיל, לפנסיה, להשתלמות ולקרן החירום.
         דיווח על חודש עתידי נכנס רק כשהחודש מגיע. until: חודש מאוחר יותר, כדי לתכנן אותו לפי מה שתוכנן לפניו."""
         until = until or current_month()
-        included = (self.get_state(user_id, IN_PROFILE_KEY) or {}).get("periods", [])
+        included = self.reports_in_profile(user_id)
         return [e for e in self.list_salary_events(user_id, ALL_HISTORY)
                 if e.get("period") not in included and (e.get("period") or "") <= until]

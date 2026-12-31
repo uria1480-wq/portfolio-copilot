@@ -136,6 +136,18 @@ def test_prompt_rules():
         assert rule in RISK_FIT_PROMPT
 
 
+def test_prompt_treats_both_directions_the_same_when_there_are_several_goals():
+    """נמצא בהרצות מול Gemini: דוגמה בכיוון אחד תיקנה אותו ושברה את השני."""
+    several = RISK_FIT_PROMPT.split("כשב-goal_plan יש יותר ממטרה אחת")[1].split("איך לכתוב את ההודעה")[0]
+    for rule in (f"שמרני, ויש מטרה עם אופק של {LONG} שנים או יותר: too_conservative",
+                 f"אגרסיבי, ויש מטרה עם אופק של {SHORT} שנים או פחות: too_aggressive"):
+        assert rule in several
+    examples = several.split("דוגמאות")[1]
+    assert examples.count("too_conservative") == examples.count("too_aggressive") == 1
+    assert not any(name in examples for name in ("דירה", "עצמאות כלכלית", "פנסיה"))  # לא מקרים מסט ההערכה
+    assert '"דחוף" ולא "דחיק"' in RISK_FIT_PROMPT
+
+
 # ---------- מה מוצג, ו"נשאר" ----------
 def fit(**kw):
     return RiskFit.model_validate_json(answer(**kw))

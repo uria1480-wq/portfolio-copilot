@@ -1,7 +1,8 @@
 """מריץ את סט ההערכה לסוכן מול Gemini אמיתי (צורך מכסה: בערך 2-3 קריאות ל-LLM למקרה בכל חזרה).
 
 הרצה:  uv run python evals/run_agent.py [--repeat N] [--delay שניות] [--only טקסט]
-בנוסף לבחירת הכלי, בודק שאין מספרים מומצאים: כל מספר בתשובה חייב להופיע בפלט כלי, בהודעת המשתמש או בפרופיל.
+בנוסף לבחירת הכלי, בודק שאין מספרים מומצאים: כל מספר בתשובה חייב להופיע בפלט כלי, בהודעת המשתמש או בפרופיל
+(חוץ מהתאריך של היום ומ-100).
 """
 import argparse
 import json
@@ -16,13 +17,16 @@ from live import model_name, run_turn
 from portfolio_copilot.schemas import InvestorProfile
 
 
+WHOLE = 100.0  # "100%" הוא "הכול", ולא נתון שהמודל המציא
+
+
 def allowed_numbers(case, profile: InvestorProfile, turn, today: date) -> set[float]:
-    """מאיפה מותר למספר להגיע: פלט הכלים, ההודעות של המשתמש, הפרופיל (מה שהמשתמש מסר) והתאריך."""
+    """מאיפה מותר למספר להגיע: פלט הכלים, ההודעות של המשתמש, הפרופיל (מה שהמשתמש מסר), התאריך ו-100."""
     sources = [json.dumps(c.result, ensure_ascii=False) for c in turn.calls]
     sources += [case.message, *(m["content"] for m in case.history if m["role"] == "user")]
     sources.append(profile.model_dump_json())
     allowed = set().union(*(numbers_in(s) for s in sources))
-    return allowed | {float(today.year), float(today.month), float(today.day)}
+    return allowed | {float(today.year), float(today.month), float(today.day), WHOLE}
 
 
 def judge(case, profile: InvestorProfile, turn, today: date) -> tuple[bool, str]:

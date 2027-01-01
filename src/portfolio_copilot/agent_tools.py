@@ -8,7 +8,7 @@ from portfolio_copilot.monthly import allocate_monthly, amount_from_percent_of_n
 from portfolio_copilot.proposal import build_proposal
 from portfolio_copilot.restrictions import (ASSET_CLASSES, ASSET_GROUPS, MAX_RESTRICTION_LENGTH, add_no_buy,
                                             classes_blocked_by, restriction_name, restriction_target, restriction_text)
-from portfolio_copilot.schemas import (DEBT_PAYMENTS_TEXT, EMPLOYMENT_OPTIONS, EXPENSES_TEXT, LIFE_STAGES, MARITAL_OPTIONS, MAX_CHILDREN,
+from portfolio_copilot.schemas import (DEBT_PAYMENTS_TEXT, EMPLOYMENT_OPTIONS, EXPENSES_TEXT, LIFE_STAGES, MARITAL_OPTIONS,
                                        MAX_LIFE_NOTE_LENGTH, MAX_LIFE_NOTES, NONE_ALLOWED, RISK_LEVELS, UNKNOWN_ALLOWED, InvestorProfile,
                                        apply_life_note, apply_profile_update)
 from portfolio_copilot.situation import missing_effects, with_reports
@@ -21,7 +21,7 @@ PROFILE_TOOL_SPECS = [
             "description": (
                 "שומר בפרופיל ערכים שהמשתמש אמר. כל ערך נבדק בקוד: התוצאה מחזירה מה התקבל (accepted), "
                 "מה נדחה ולמה (rejected), מה עוד חסר (missing) ואת השדה הבא לשאול עליו (next_field). "
-                "שלח רק שדות שהמשתמש אמר במפורש. risk_confirmed=true רק אם המשתמש אישר במפורש את רמת הסיכון. "
+                "שלח רק שדות שהמשתמש אמר במפורש, ומספרים בדיוק כפי שנאמרו, בלי לתקן או לקצץ. risk_confirmed=true רק אם המשתמש אישר במפורש את רמת הסיכון. "
                 "אם המשתמש אמר שהוא לא יודע, שלח את שם השדה ב-unknown_fields. אם אמר שאין לו, שלח אותו ב-none_fields. "
                 "אל תמציא מספר או 0 בעצמך. שדה שכבר ב-unknown_fields של הפרופיל נשאר לא ידוע עד שהמשתמש מוסר ערך. אם המשתמש אמר סכום אחד להוצאות ולהחזרי הלוואות יחד, אל תשלח אותו: "
                 "שאל קודם איך הוא מתחלק. הכנסת בן/בת הזוג נשאלת רק אם marital_status הוא נשוי. "
@@ -34,13 +34,13 @@ PROFILE_TOOL_SPECS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "age": {"type": "integer", "description": "גיל, 0 עד 120"},
+                    "age": {"type": "integer", "description": "גיל, בדיוק כפי שהמשתמש כתב. הקוד בודק אם הוא תקין"},
                     "life_stage": {"type": "string", "enum": list(LIFE_STAGES)},
                     "initial_amount": {"type": "number", "description": "סכום ראשוני להשקעה, לא שלילי"},
                     "monthly_deposit": {"type": "number", "description": "הפקדה חודשית שהמשתמש בחר, לא שלילית"},
                     "needs_cashflow": {"type": "boolean"},
                     "investment_goal": {"type": "string"},
-                    "investment_horizon_years": {"type": "integer", "description": "אופק בשנים, 1 עד 80"},
+                    "investment_horizon_years": {"type": "integer", "description": "אופק בשנים, בדיוק כפי שהמשתמש כתב. הקוד בודק אם הוא תקין"},
                     "target_year": {
                         "type": "integer",
                         "description": "שנת יעד שהמשתמש אמר, למשל 2029. הקוד מחשב ממנה את investment_horizon_years (1 עד 80)",
@@ -54,7 +54,7 @@ PROFILE_TOOL_SPECS = [
                         "type": "number",
                         "description": "הכנסה נטו חודשית של בן/בת הזוג בשקלים, לא שלילית. רק לנשוי",
                     },
-                    "children_count": {"type": "integer", "description": f"מספר ילדים, 0 עד {MAX_CHILDREN}. רק למי שלא רווק"},
+                    "children_count": {"type": "integer", "description": "מספר ילדים, בדיוק כפי שהמשתמש כתב. רק למי שלא רווק"},
                     "employment_status": {
                         "type": "array", "items": {"type": "string", "enum": list(EMPLOYMENT_OPTIONS)},
                         "description": "כל המצבים התעסוקתיים יחד, אחד או יותר (למשל גם שכיר/ה וגם סטודנט/ית). "

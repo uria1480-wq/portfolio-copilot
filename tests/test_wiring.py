@@ -3,6 +3,8 @@ import os
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 os.environ.setdefault("OPENAI_BASE_URL", "http://localhost")
 
+from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -17,7 +19,7 @@ from portfolio_copilot import app as appmod
 from portfolio_copilot.agent_tools import tool_specs
 from portfolio_copilot.db import Store
 from portfolio_copilot.intake import GOAL_FIELDS
-from portfolio_copilot.schemas import InvestorProfile
+from portfolio_copilot.schemas import InvestorProfile, apply_profile_update
 from portfolio_copilot.ui import form_field_id
 
 names = lambda specs: {t["function"]["name"] for t in specs}
@@ -59,6 +61,36 @@ def test_system_prompt_covers_failures_found_in_evals():
     assert "percent_of_net" in prompt and "אל תחשב את הסכום בעצמך" in prompt
     assert 'חובה לקרוא לו גם לשאלות "למה"' in prompt
     assert "תשובה לא ברורה" in prompt and "שאל שוב" in prompt
+
+
+def test_numbers_are_passed_as_written_and_the_code_decides():
+    """נמצא בהרצה מול Gemini: "אני בן 150" נשלח כ-age=120. גם הטווח בתיאור הכלי הזמין את המודל לקצץ."""
+    assert "בדיוק כפי שהמשתמש כתב" in agent.SYSTEM_PROMPT and "age=150" in agent.SYSTEM_PROMPT
+    [update] = [t["function"] for t in tool_specs() if t["function"]["name"] == "update_profile"]
+    fields = update["parameters"]["properties"]
+    for name in ("age", "investment_horizon_years", "children_count"):
+        assert "בדיוק כפי שהמשתמש כתב" in fields[name]["description"] and " עד " not in fields[name]["description"]
+    for patch in ({"age": 150}, {"investment_horizon_years": 200}):
+        profile, accepted, rejected = apply_profile_update(InvestorProfile(), patch)
+        assert profile == InvestorProfile() and not accepted and set(rejected) == set(patch)
+
+
+def test_missing_data_is_said_before_pointing_elsewhere():
+    prompt = agent.SYSTEM_PROMPT
+    assert prompt.index("אין לי את הנתון הזה") < prompt.index("להפנות למקור חיצוני")
+
+
+# ---------- הבודק של סט הסוכן ----------
+@pytest.mark.parametrize("reply, passes", [
+    ("אין לי את הנתון הזה. 100% מהמידע נמצא בדוח השנתי.", True), ("אין לי את הנתון הזה, גם לא על 100 ₪.", True),
+    ("אין לי את הנתון הזה, אבל לרוב זה 0.5%.", False), ("אין לי את הנתון הזה. אולי 100.5 או 1,000.", False),
+    ("אין ברשותי את המידע, והוא אינו מופיע בפרופיל.", True), ("דמי הניהול שלך סבירים.", False)])
+def test_eval_judge_allows_100_but_not_invented_numbers(monkeypatch, reply, passes):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "evals"))
+    import run_agent
+    [case] = [c for c in run_agent.CASES if c.name.startswith("דמי ניהול")]
+    turn = SimpleNamespace(error=None, tool_names=[], calls=[], reply=reply)
+    assert run_agent.judge(case, InvestorProfile(**run_agent.PROFILE), turn, date(2026, 12, 31))[0] is passes
 
 
 # ---------- כפתורי הניווט ----------
